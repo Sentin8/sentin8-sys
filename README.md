@@ -232,7 +232,7 @@ outage degrades to their safety poll and never fails the mutation.
 ## 7. Unresolved Questions / Future Designs
 
 - The bootstrap surface keeps the shared shape as the contract; per-app
-  dashboards are RFW pages served by the owning service and discovered via the
+  dashboards are SDUI pages served by the owning service and discovered via the
   runtime context - the bootstrap endpoint stays platform-level by design.
 
 ---

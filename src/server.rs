@@ -93,7 +93,7 @@ pub fn routes(
         // ── Operational (Stories) ───────────────────────────
         .route("/v1/health", get(handlers::health))
         .route("/v1/readiness", get(handlers::readiness))
-        // ── Vertical Services (RFW discovery - Stories) ─────────────────
+        // ── Vertical Services (SDUI discovery - Stories) ─────────────────
         .route(
             "/v1/verticals/services",
             get(handlers::list_vertical_services),

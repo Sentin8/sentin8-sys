@@ -2549,7 +2549,7 @@
           "sys"
         ],
         "summary": "`GET /v1/verticals/services?orgId={uuid}&envId={uuid}` - discover registered\nvertical services and their admin_ui entries, filtered by feature enablement\nfor the given org/env.",
-        "description": "Used by Sentin8:Dash at boot to build the dynamic sidebar. Returns an array\nof vertical descriptors, each containing:\n- `service` - the service type (e.g. `bank8-ledger`, `bank8-payments`)\n- `label` - display label (e.g. \"Ledger\")\n- `icon` - material icon name\n- `service_flag` - the service that must be enabled (e.g. \"ledger\")\n- `enabled` - whether the feature is enabled for this org/env\n- `pages` - array of admin_ui page definitions (route, label, ui_endpoint, data_endpoint)\nSee `sentin8-.md` for the Remote UI architecture.\n`GET /v1/verticals/services` - discover registered vertical services.\nList vertical services.",
+        "description": "Used by Sentin8:Dash at boot to build the dynamic sidebar. Returns an array\nof vertical descriptors, each containing:\n- `service` - the service type (e.g. `bank8-ledger`, `bank8-payments`)\n- `label` - display label (e.g. \"Ledger\")\n- `icon` - material icon name\n- `service_flag` - the service that must be enabled (e.g. \"ledger\")\n- `enabled` - whether the feature is enabled for this org/env\n- `pages` - array of admin_ui page definitions (route, label, ui_endpoint, data_endpoint)\nSee `sentin8-.md` for the Server-Driven UI architecture.\n`GET /v1/verticals/services` - discover registered vertical services.\nList vertical services.",
         "operationId": "list_vertical_services",
         "parameters": [
           {
@@ -3633,7 +3633,7 @@
       },
       "PolicyModeBody": {
         "type": "object",
-        "description": "`POST /v1/admin/policy-sets/{mode}` body (RFW row actions).",
+        "description": "`POST /v1/admin/policy-sets/{mode}` body (SDUI row actions).",
         "required": [
           "policy_set_name"
         ],
@@ -3736,7 +3736,7 @@
       },
       "PolicySetRow": {
         "type": "object",
-        "description": "One policy set in the list view (the RFW row shape).",
+        "description": "One policy set in the list view (the SDUI row shape).",
         "required": [
           "id",
           "policy_set_name",
@@ -3759,7 +3759,7 @@
           },
           "id": {
             "type": "string",
-            "description": "The set name; doubles as the RFW row id."
+            "description": "The set name; doubles as the SDUI row id."
           },
           "mode": {
             "type": "string",
