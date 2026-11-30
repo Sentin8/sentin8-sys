@@ -171,6 +171,12 @@ pub fn routes(
             "/v1/env/{env_id}/branding/merged",
             get(handlers::get_merged_branding),
         )
+        .route(
+            "/v1/env/{env_id}/applications/{app_id}/branding",
+            get(handlers::get_app_branding)
+                .put(handlers::set_app_branding)
+                .delete(handlers::delete_app_branding),
+        )
         // ── Tenant resolution ─────────────────────────────
         // BFF and CLI call these endpoints instead of querying the DB directly.
         .route(

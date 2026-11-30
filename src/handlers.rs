@@ -3484,13 +3484,18 @@ pub async fn accept_invitation(
 
 // ── Branding ───────────────────────────────────────────────
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Default, Serialize, ToSchema)]
 /// Response payload for branding.
+/// All-`None` (empty `theme_mode`) is the "tenant set nothing" answer.
 pub struct BrandingResponse {
-    /// The logo URL.
+    /// The logo URL (dark/default theme).
     pub logo_url: Option<String>,
-    /// The logo icon URL.
+    /// The logo icon URL (dark/default theme).
     pub logo_icon_url: Option<String>,
+    /// The logo URL for a light theme.
+    pub logo_url_light: Option<String>,
+    /// The logo icon URL for a light theme.
+    pub logo_icon_url_light: Option<String>,
     /// The primary color.
     pub primary_color: Option<String>,
     /// The accent color.
@@ -3512,10 +3517,14 @@ pub struct BrandingResponse {
 #[derive(Debug, Deserialize, ToSchema)]
 /// Request body for setbranding.
 pub struct SetBrandingRequest {
-    /// The logo URL.
+    /// The logo URL (dark/default theme).
     pub logo_url: Option<String>,
-    /// The logo icon URL.
+    /// The logo icon URL (dark/default theme).
     pub logo_icon_url: Option<String>,
+    /// The logo URL for a light theme.
+    pub logo_url_light: Option<String>,
+    /// The logo icon URL for a light theme.
+    pub logo_icon_url_light: Option<String>,
     /// The primary color.
     pub primary_color: Option<String>,
     /// The accent color.
@@ -3538,6 +3547,8 @@ fn row_to_branding(row: &sqlx::postgres::PgRow) -> BrandingResponse {
     BrandingResponse {
         logo_url: row.get("logo_url"),
         logo_icon_url: row.get("logo_icon_url"),
+        logo_url_light: row.get("logo_url_light"),
+        logo_icon_url_light: row.get("logo_icon_url_light"),
         primary_color: row.get("primary_color"),
         accent_color: row.get("accent_color"),
         font_family: row.get("font_family"),
@@ -3578,7 +3589,7 @@ pub async fn get_org_branding(
     .await?;
     authorize_org(&a, org_id, &state.pool).await?;
     let row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
+        r#"SELECT logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
            FROM branding WHERE org_id = $1 AND env_id IS NULL AND scope = 'org'"#,
     )
     .bind(org_id)
@@ -3586,18 +3597,7 @@ pub async fn get_org_branding(
     .await
     .map_err(err_db)?;
     Ok(Json(row.as_ref().map(row_to_branding).unwrap_or(
-        BrandingResponse {
-            logo_url: None,
-            logo_icon_url: None,
-            primary_color: None,
-            accent_color: None,
-            font_family: None,
-            theme_mode: String::new(),
-            custom_css: None,
-            sign_in_text: None,
-            privacy_url: None,
-            terms_url: None,
-        },
+        BrandingResponse::default(),
     )))
 }
 
@@ -3639,19 +3639,30 @@ pub async fn set_org_branding(
     let mut tx = state.pool.begin().await.map_err(err_db)?;
     set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
     let row = sqlx::query(
-        r#"INSERT INTO branding (org_id, env_id, scope, logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url)
-           VALUES ($1, NULL, 'org', $2, $3, $4, $5, $6, COALESCE($7, ''), $8, $9, $10, $11)
-           ON CONFLICT (org_id, env_id, scope)
+        r#"INSERT INTO branding (org_id, env_id, app_id, scope,
+                 logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
+                 primary_color, accent_color, font_family, theme_mode, custom_css,
+                 sign_in_text, privacy_url, terms_url)
+           VALUES ($1, NULL, NULL, 'org',
+                 $2, $3, $4, $5, $6, $7, $8, COALESCE($9, ''), $10, $11, $12, $13)
+           ON CONFLICT ON CONSTRAINT branding_scope_key
            DO UPDATE SET logo_url = EXCLUDED.logo_url, logo_icon_url = EXCLUDED.logo_icon_url,
+              logo_url_light = EXCLUDED.logo_url_light,
+              logo_icon_url_light = EXCLUDED.logo_icon_url_light,
               primary_color = EXCLUDED.primary_color, accent_color = EXCLUDED.accent_color,
               font_family = EXCLUDED.font_family, theme_mode = EXCLUDED.theme_mode,
               custom_css = EXCLUDED.custom_css, sign_in_text = EXCLUDED.sign_in_text,
               privacy_url = EXCLUDED.privacy_url, terms_url = EXCLUDED.terms_url, updated_at = now()
-           RETURNING logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url"#,
+           RETURNING logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
+                     primary_color, accent_color, font_family, theme_mode, custom_css,
+                     sign_in_text, privacy_url, terms_url"#,
     )
     .bind(org_id)
-    .bind(&req.logo_url).bind(&req.logo_icon_url).bind(&req.primary_color).bind(&req.accent_color)
-    .bind(&req.font_family).bind(req.theme_mode.as_deref().unwrap_or("")).bind(&req.custom_css).bind(&req.sign_in_text)
+    .bind(&req.logo_url).bind(&req.logo_icon_url)
+    .bind(&req.logo_url_light).bind(&req.logo_icon_url_light)
+    .bind(&req.primary_color).bind(&req.accent_color)
+    .bind(&req.font_family).bind(req.theme_mode.as_deref().unwrap_or(""))
+    .bind(&req.custom_css).bind(&req.sign_in_text)
     .bind(&req.privacy_url).bind(&req.terms_url)
     .fetch_one(&mut *tx).await.map_err(err_db)?;
     audit_tx(&mut tx, &a, "update", "branding", "org", None, None).await;
@@ -3699,24 +3710,13 @@ pub async fn get_env_branding(
     let org_id = resolve_org_id(&state.pool, env_id).await?;
     authorize_org(&a, org_id, &state.pool).await?;
     let row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
+        r#"SELECT logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
            FROM branding WHERE org_id = $1 AND env_id = $2 AND scope = 'env'"#,
     )
     .bind(org_id).bind(env_id)
     .fetch_optional(&state.pool).await.map_err(err_db)?;
     Ok(Json(row.as_ref().map(row_to_branding).unwrap_or(
-        BrandingResponse {
-            logo_url: None,
-            logo_icon_url: None,
-            primary_color: None,
-            accent_color: None,
-            font_family: None,
-            theme_mode: String::new(),
-            custom_css: None,
-            sign_in_text: None,
-            privacy_url: None,
-            terms_url: None,
-        },
+        BrandingResponse::default(),
     )))
 }
 
@@ -3756,19 +3756,30 @@ pub async fn set_env_branding(
     let mut tx = state.pool.begin().await.map_err(err_db)?;
     set_rls_context(&mut tx, env_id).await;
     let row = sqlx::query(
-        r#"INSERT INTO branding (org_id, env_id, scope, logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url)
-           VALUES ($1, $2, 'env', $3, $4, $5, $6, $7, COALESCE($8, ''), $9, $10, $11, $12)
-           ON CONFLICT (org_id, env_id, scope)
+        r#"INSERT INTO branding (org_id, env_id, app_id, scope,
+                 logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
+                 primary_color, accent_color, font_family, theme_mode, custom_css,
+                 sign_in_text, privacy_url, terms_url)
+           VALUES ($1, $2, NULL, 'env',
+                 $3, $4, $5, $6, $7, $8, $9, COALESCE($10, ''), $11, $12, $13, $14)
+           ON CONFLICT ON CONSTRAINT branding_scope_key
            DO UPDATE SET logo_url = EXCLUDED.logo_url, logo_icon_url = EXCLUDED.logo_icon_url,
+              logo_url_light = EXCLUDED.logo_url_light,
+              logo_icon_url_light = EXCLUDED.logo_icon_url_light,
               primary_color = EXCLUDED.primary_color, accent_color = EXCLUDED.accent_color,
               font_family = EXCLUDED.font_family, theme_mode = EXCLUDED.theme_mode,
               custom_css = EXCLUDED.custom_css, sign_in_text = EXCLUDED.sign_in_text,
               privacy_url = EXCLUDED.privacy_url, terms_url = EXCLUDED.terms_url, updated_at = now()
-           RETURNING logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url"#,
+           RETURNING logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
+                     primary_color, accent_color, font_family, theme_mode, custom_css,
+                     sign_in_text, privacy_url, terms_url"#,
     )
     .bind(org_id).bind(env_id)
-    .bind(&req.logo_url).bind(&req.logo_icon_url).bind(&req.primary_color).bind(&req.accent_color)
-    .bind(&req.font_family).bind(req.theme_mode.as_deref().unwrap_or("")).bind(&req.custom_css).bind(&req.sign_in_text)
+    .bind(&req.logo_url).bind(&req.logo_icon_url)
+    .bind(&req.logo_url_light).bind(&req.logo_icon_url_light)
+    .bind(&req.primary_color).bind(&req.accent_color)
+    .bind(&req.font_family).bind(req.theme_mode.as_deref().unwrap_or(""))
+    .bind(&req.custom_css).bind(&req.sign_in_text)
     .bind(&req.privacy_url).bind(&req.terms_url)
     .fetch_one(&mut *tx).await.map_err(err_db)?;
     audit_tx(&mut tx, &a, "update", "branding", "env", None, None).await;
@@ -3785,12 +3796,97 @@ pub async fn set_env_branding(
     Ok(Json(row_to_branding(&row)))
 }
 
-/// `GET /v1/env/{env_id}/branding/merged` - merged org+env branding.
+/// Column list shared by every branding read (keeps the merge layers and
+/// the single-scope readers on one projection).
+const BRANDING_COLS: &str =
+    "logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url";
+
+/// Merge branding rows org -> env -> app, per field, non-empty wins.
+///
+/// The layers arrive in increasing specificity: `layers[0]` is the org row,
+/// `layers[1]` the env row, `layers[2]` the app row (when requested). A value
+/// set at a more specific layer wins; the theme mode treats an empty string as
+/// unset (the column defaults to `''`).
+fn merge_branding_layers(layers: &[Option<sqlx::postgres::PgRow>]) -> BrandingResponse {
+    let get_str = |row: &Option<sqlx::postgres::PgRow>, col: &str| -> Option<String> {
+        row.as_ref()
+            .and_then(|r| r.get::<Option<String>, _>(col))
+            .filter(|s| !s.is_empty())
+    };
+    // Most-specific layer wins: iterate in reverse and take the first hit.
+    let pick = |col: &str| -> Option<String> {
+        layers.iter().rev().find_map(|layer| get_str(layer, col))
+    };
+    BrandingResponse {
+        logo_url: pick("logo_url"),
+        logo_icon_url: pick("logo_icon_url"),
+        logo_url_light: pick("logo_url_light"),
+        logo_icon_url_light: pick("logo_icon_url_light"),
+        primary_color: pick("primary_color"),
+        accent_color: pick("accent_color"),
+        font_family: pick("font_family"),
+        theme_mode: pick("theme_mode").unwrap_or_default(),
+        custom_css: pick("custom_css"),
+        sign_in_text: pick("sign_in_text"),
+        privacy_url: pick("privacy_url"),
+        terms_url: pick("terms_url"),
+    }
+}
+
+/// Read one branding scope row inside an explicit tenant-context transaction.
+///
+/// The context is transaction-local, so the SET and the SELECT share one
+/// transaction/connection (§4.3d).
+pub(crate) async fn read_branding_scope(
+    pool: &PgPool,
+    ctx_env_id: Uuid,
+    org_id: Uuid,
+    env_id: Option<Uuid>,
+    app_id: Option<&str>,
+    scope: &str,
+) -> Result<Option<sqlx::postgres::PgRow>, (StatusCode, String)> {
+    let mut tx = pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, ctx_env_id).await;
+    let row = match scope {
+        "org" => sqlx::query(&format!(
+            "SELECT {c} FROM branding WHERE org_id = $1 AND env_id IS NULL AND scope = 'org'",
+            c = BRANDING_COLS
+        ))
+        .bind(org_id)
+        .fetch_optional(&mut *tx)
+        .await,
+        "env" => sqlx::query(&format!(
+            "SELECT {c} FROM branding WHERE org_id = $1 AND env_id = $2 AND scope = 'env'",
+            c = BRANDING_COLS
+        ))
+        .bind(org_id)
+        .bind(env_id)
+        .fetch_optional(&mut *tx)
+        .await,
+        _ => sqlx::query(&format!(
+            "SELECT {c} FROM branding WHERE org_id = $1 AND env_id = $2 AND app_id = $3 AND scope = 'app'",
+            c = BRANDING_COLS
+        ))
+        .bind(org_id)
+        .bind(env_id)
+        .bind(app_id)
+        .fetch_optional(&mut *tx)
+        .await,
+    }
+    .map_err(err_db)?;
+    tx.commit().await.map_err(err_db)?;
+    Ok(row)
+}
+
+/// `GET /v1/env/{env_id}/branding/merged[?app_id=...]` - merged org+env(+app).
 #[utoipa::path(
     get,
     operation_id = "branding.merged",
     path = "/v1/env/{env_id}/branding/merged",
-    params(("env_id" = Uuid, Path, description = "Environment ID")),
+    params(
+        ("env_id" = Uuid, Path, description = "Environment ID"),
+        ("app_id" = Option<String>, Query, description = "OAuth client id - merges the app-scope row over env"),
+    ),
     responses(
         (status = 200, description = "Merged branding", body = BrandingResponse),
         (status = 403, description = "Forbidden"),
@@ -3803,6 +3899,7 @@ pub async fn get_merged_branding(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(env_id): Path<Uuid>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<BrandingResponse>, (StatusCode, String)> {
     let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
     crate::policy::require_policy(
@@ -3814,45 +3911,183 @@ pub async fn get_merged_branding(
     .await?;
     let org_id = resolve_org_id(&state.pool, env_id).await?;
     authorize_org(&a, org_id, &state.pool).await?;
-    let org_row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
-           FROM branding WHERE org_id = $1 AND env_id IS NULL AND scope = 'org'"#,
-    )
-    .bind(org_id).fetch_optional(&state.pool).await.map_err(err_db)?;
-    let env_row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
-           FROM branding WHERE org_id = $1 AND env_id = $2 AND scope = 'env'"#,
-    )
-    .bind(org_id).bind(env_id).fetch_optional(&state.pool).await.map_err(err_db)?;
+    let org = read_branding_scope(&state.pool, env_id, org_id, None, None, "org").await?;
+    let env = read_branding_scope(&state.pool, env_id, org_id, Some(env_id), None, "env").await?;
+    let app_id = q.get("app_id").map(|s| s.as_str()).filter(|s| !s.is_empty());
+    let app = match app_id {
+        Some(id) => read_branding_scope(&state.pool, env_id, org_id, Some(env_id), Some(id), "app").await?,
+        None => None,
+    };
+    Ok(Json(merge_branding_layers(&[org, env, app])))
+}
 
-    // Merge: env overrides org per-field.
-    let org = org_row.as_ref();
-    let env = env_row.as_ref();
-    let pick = |env_v: Option<String>, org_v: Option<String>| -> Option<String> { env_v.or(org_v) };
-    let get_str = |row: Option<&sqlx::postgres::PgRow>, col: &str| -> Option<String> {
-        row.and_then(|r| r.get::<Option<String>, _>(col))
-    };
-    let get_theme = |row: Option<&sqlx::postgres::PgRow>| -> String {
-        row.and_then(|r| r.get::<Option<String>, _>("theme_mode"))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_default()
-    };
-    Ok(Json(BrandingResponse {
-        logo_url: pick(get_str(env, "logo_url"), get_str(org, "logo_url")),
-        logo_icon_url: pick(get_str(env, "logo_icon_url"), get_str(org, "logo_icon_url")),
-        primary_color: pick(get_str(env, "primary_color"), get_str(org, "primary_color")),
-        accent_color: pick(get_str(env, "accent_color"), get_str(org, "accent_color")),
-        font_family: pick(get_str(env, "font_family"), get_str(org, "font_family")),
-        theme_mode: if get_theme(env).is_empty() {
-            get_theme(org)
-        } else {
-            get_theme(env)
-        },
-        custom_css: pick(get_str(env, "custom_css"), get_str(org, "custom_css")),
-        sign_in_text: pick(get_str(env, "sign_in_text"), get_str(org, "sign_in_text")),
-        privacy_url: pick(get_str(env, "privacy_url"), get_str(org, "privacy_url")),
-        terms_url: pick(get_str(env, "terms_url"), get_str(org, "terms_url")),
-    }))
+/// `GET /v1/env/{env_id}/applications/{app_id}/branding` - app-scope branding.
+#[utoipa::path(
+    get,
+    operation_id = "branding.get-app",
+    path = "/v1/env/{env_id}/applications/{app_id}/branding",
+    params(
+        ("env_id" = Uuid, Path, description = "Environment ID"),
+        ("app_id" = String, Path, description = "OAuth client id"),
+    ),
+    responses(
+        (status = 200, description = "App branding", body = BrandingResponse),
+        (status = 403, description = "Forbidden"),
+    ),
+    security(("sentin8:sys:admin" = [])),
+    tag = "sys",
+)]
+/// Fetch app-scope branding.
+pub async fn get_app_branding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((env_id, app_id)): Path<(Uuid, String)>,
+) -> Result<Json<BrandingResponse>, (StatusCode, String)> {
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:read"),
+    )
+    .await?;
+    let org_id = resolve_org_id(&state.pool, env_id).await?;
+    authorize_org(&a, org_id, &state.pool).await?;
+    let row = read_branding_scope(&state.pool, env_id, org_id, Some(env_id), Some(&app_id), "app").await?;
+    Ok(Json(row.as_ref().map(row_to_branding).unwrap_or_default()))
+}
+
+/// `PUT /v1/env/{env_id}/applications/{app_id}/branding` - set app-scope branding.
+#[utoipa::path(
+    put,
+    operation_id = "branding.set-app",
+    path = "/v1/env/{env_id}/applications/{app_id}/branding",
+    params(
+        ("env_id" = Uuid, Path, description = "Environment ID"),
+        ("app_id" = String, Path, description = "OAuth client id"),
+    ),
+    request_body = SetBrandingRequest,
+    responses(
+        (status = 200, description = "App branding updated", body = BrandingResponse),
+        (status = 403, description = "Forbidden"),
+    ),
+    security(("sentin8:sys:admin" = [])),
+    tag = "sys",
+)]
+/// Handle set app-scope branding.
+pub async fn set_app_branding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((env_id, app_id)): Path<(Uuid, String)>,
+    Json(req): Json<SetBrandingRequest>,
+) -> Result<Json<BrandingResponse>, (StatusCode, String)> {
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:env:admin"),
+    )
+    .await?;
+    if app_id.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "app_id is required".into()));
+    }
+    let org_id = resolve_org_id(&state.pool, env_id).await?;
+    authorize_org(&a, org_id, &state.pool).await?;
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, env_id).await;
+    let row = sqlx::query(
+        r#"INSERT INTO branding (org_id, env_id, app_id, scope,
+                 logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
+                 primary_color, accent_color, font_family, theme_mode, custom_css,
+                 sign_in_text, privacy_url, terms_url)
+           VALUES ($1, $2, $3, 'app',
+                 $4, $5, $6, $7, $8, $9, $10, COALESCE($11, ''), $12, $13, $14, $15)
+           ON CONFLICT ON CONSTRAINT branding_scope_key
+           DO UPDATE SET logo_url = EXCLUDED.logo_url, logo_icon_url = EXCLUDED.logo_icon_url,
+              logo_url_light = EXCLUDED.logo_url_light,
+              logo_icon_url_light = EXCLUDED.logo_icon_url_light,
+              primary_color = EXCLUDED.primary_color, accent_color = EXCLUDED.accent_color,
+              font_family = EXCLUDED.font_family, theme_mode = EXCLUDED.theme_mode,
+              custom_css = EXCLUDED.custom_css, sign_in_text = EXCLUDED.sign_in_text,
+              privacy_url = EXCLUDED.privacy_url, terms_url = EXCLUDED.terms_url, updated_at = now()
+           RETURNING logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
+                     primary_color, accent_color, font_family, theme_mode, custom_css,
+                     sign_in_text, privacy_url, terms_url"#,
+    )
+    .bind(org_id).bind(env_id).bind(&app_id)
+    .bind(&req.logo_url).bind(&req.logo_icon_url)
+    .bind(&req.logo_url_light).bind(&req.logo_icon_url_light)
+    .bind(&req.primary_color).bind(&req.accent_color)
+    .bind(&req.font_family).bind(req.theme_mode.as_deref().unwrap_or(""))
+    .bind(&req.custom_css).bind(&req.sign_in_text)
+    .bind(&req.privacy_url).bind(&req.terms_url)
+    .fetch_one(&mut *tx).await.map_err(err_db)?;
+    audit_tx(&mut tx, &a, "update", "branding", "app", None, None).await;
+    set_rls_context(&mut tx, env_id).await;
+    emit_sentin8_sys_event_tx(
+        &mut tx,
+        env_id,
+        "sentin8:sys:branding:app:updated",
+        serde_json::json!({ "env_id": env_id, "app_id": app_id }),
+    )
+    .await;
+    tx.commit().await.map_err(err_db)?;
+    crate::domain_events::publish_domain_changed(&state, "branding", "", None, Some(env_id)).await;
+    Ok(Json(row_to_branding(&row)))
+}
+
+/// `DELETE /v1/env/{env_id}/applications/{app_id}/branding` - clear app-scope branding.
+#[utoipa::path(
+    delete,
+    operation_id = "branding.delete-app",
+    path = "/v1/env/{env_id}/applications/{app_id}/branding",
+    params(
+        ("env_id" = Uuid, Path, description = "Environment ID"),
+        ("app_id" = String, Path, description = "OAuth client id"),
+    ),
+    responses(
+        (status = 204, description = "App branding cleared"),
+        (status = 403, description = "Forbidden"),
+    ),
+    security(("sentin8:sys:admin" = [])),
+    tag = "sys",
+)]
+/// Clear app-scope branding (the app falls back to env -> org).
+pub async fn delete_app_branding(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((env_id, app_id)): Path<(Uuid, String)>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let a = auth::verify(&state.workload_registry, &state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:env:admin"),
+    )
+    .await?;
+    let org_id = resolve_org_id(&state.pool, env_id).await?;
+    authorize_org(&a, org_id, &state.pool).await?;
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, env_id).await;
+    sqlx::query(
+        "DELETE FROM branding WHERE org_id = $1 AND env_id = $2 AND app_id = $3 AND scope = 'app'",
+    )
+    .bind(org_id).bind(env_id).bind(&app_id)
+    .execute(&mut *tx).await.map_err(err_db)?;
+    audit_tx(&mut tx, &a, "delete", "branding", "app", None, None).await;
+    set_rls_context(&mut tx, env_id).await;
+    emit_sentin8_sys_event_tx(
+        &mut tx,
+        env_id,
+        "sentin8:sys:branding:app:updated",
+        serde_json::json!({ "env_id": env_id, "app_id": app_id }),
+    )
+    .await;
+    tx.commit().await.map_err(err_db)?;
+    crate::domain_events::publish_domain_changed(&state, "branding", "", None, Some(env_id)).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ── Bootstrap ──────────────────────────────────────────────

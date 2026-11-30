@@ -156,17 +156,24 @@ CREATE INDEX IF NOT EXISTS idx_audit_events_env ON sys.audit_events (env_id, tim
 CREATE INDEX IF NOT EXISTS idx_audit_events_correlation ON sys.audit_events (correlation_id) WHERE correlation_id IS NOT NULL;
 
 -- Branding table - hierarchical branding overrides.
--- scope: 'org' (org-level), 'env' (env-level).
--- Branding is merged hierarchically: env overrides org for each field.
--- Fields that are null/empty at a level fall through to the next level up.
--- Sentin8:Auth uses the merged org+env branding (no separate auth branding scope).
+-- scope: 'org' (org-level), 'env' (env-level), 'app' (per-OAuth-client).
+-- Branding is merged hierarchically org -> env -> app, per field;
+-- null/empty at a level falls through to the next level up.
+-- `app_id` keys the app scope on the OAuth `client_id` that
+-- sys.app_instances.oauth_client_id records and the authorize request
+-- carries (design: sentin8-sys DESIGN.md §3.1).
+-- `logo_url_light`/`logo_icon_url_light` carry light-theme assets so a
+-- dark wordmark never renders on a light card.
 CREATE TABLE IF NOT EXISTS sys.branding (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id UUID NOT NULL REFERENCES sys.organizations(id),
     env_id  UUID REFERENCES sys.environments(id),
-    scope           TEXT NOT NULL CHECK (scope IN ('org', 'env')),
+    app_id  TEXT,
+    scope           TEXT NOT NULL CHECK (scope IN ('org', 'env', 'app')),
     logo_url        TEXT,
     logo_icon_url   TEXT,
+    logo_url_light  TEXT,
+    logo_icon_url_light TEXT,
     primary_color   TEXT,
     accent_color    TEXT,
     font_family     TEXT,
@@ -177,8 +184,23 @@ CREATE TABLE IF NOT EXISTS sys.branding (
     terms_url       TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (org_id, env_id, scope)
+    -- NULLS NOT DISTINCT: the org row (env_id NULL, app_id NULL) must
+    -- still collide on conflict, which a plain UNIQUE never does. The
+    -- constraint is NAMED so the upserts infer it explicitly
+    -- (`ON CONFLICT ON CONSTRAINT branding_scope_key`) instead of relying
+    -- on column-list inference over a NULLS NOT DISTINCT index.
+    CONSTRAINT branding_scope_key UNIQUE NULLS NOT DISTINCT
+        (org_id, env_id, app_id, scope),
+    CHECK (
+        (scope = 'org' AND env_id IS NULL AND app_id IS NULL)
+     OR (scope = 'env' AND env_id IS NOT NULL AND app_id IS NULL)
+     OR (scope = 'app' AND env_id IS NOT NULL AND app_id IS NOT NULL)
+    )
 );
+
+-- App-scope lookups (GET /v1/branding?client_id= resolves one app row).
+CREATE INDEX IF NOT EXISTS idx_branding_app
+    ON sys.branding (env_id, app_id) WHERE scope = 'app';
 
 -- Sentin8:Sys tables are tenant-scoped by org_id. The Delegation Gateway ensures
 -- tokens carry the target org/env, so RLS naturally scopes to the right

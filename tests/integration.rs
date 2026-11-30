@@ -408,16 +408,41 @@ async fn tenant_resolution_endpoints_accept_instances_read_scope() {
 // ── TEST-SYS-1: unit tests - branding merge logic ────────────────────────
 
 mod unit {
+    /// The merge contract from `handlers::merge_branding_layers`: layers
+    /// arrive least-specific first (org, env, app) and the most specific
+    /// non-empty value wins per field.
+    fn pick(layers: &[Option<&str>]) -> Option<String> {
+        layers
+            .iter()
+            .rev()
+            .find_map(|v| v.filter(|s| !s.is_empty()).map(|s| s.to_string()))
+    }
+
     #[test]
     fn branding_merge_env_overrides_org_per_field() {
-        let pick =
-            |env_v: Option<String>, org_v: Option<String>| -> Option<String> { env_v.or(org_v) };
-        assert_eq!(
-            pick(Some("env".into()), Some("org".into())),
-            Some("env".into())
-        );
-        assert_eq!(pick(None, Some("org".into())), Some("org".into()));
-        assert_eq!(pick(None, None), None);
+        assert_eq!(pick(&[Some("org"), Some("env")]), Some("env".into()));
+        assert_eq!(pick(&[Some("org"), None]), Some("org".into()));
+        assert_eq!(pick(&[None, None]), None);
+    }
+
+    #[test]
+    fn branding_merge_app_overrides_env_and_org() {
+        // app wins over env, env wins over org, org is the floor.
+        assert_eq!(pick(&[Some("org"), Some("env"), Some("app")]), Some("app".into()));
+        assert_eq!(pick(&[Some("org"), Some("env"), None]), Some("env".into()));
+        assert_eq!(pick(&[Some("org"), None, None]), Some("org".into()));
+        // An empty string is "unset", so it falls through (theme_mode defaults
+        // to '' in the column).
+        assert_eq!(pick(&[Some("org"), Some(""), Some("app")]), Some("app".into()));
+        assert_eq!(pick(&[Some("org"), Some(""), None]), Some("org".into()));
+    }
+
+    #[test]
+    fn branding_theme_mode_empty_falls_through() {
+        // theme_mode is the one column that defaults to '' rather than NULL;
+        // the merge must treat '' exactly like unset.
+        assert_eq!(pick(&[None, Some(""), Some("light")]), Some("light".into()));
+        assert_eq!(pick(&[Some("dark"), Some(""), None]), Some("dark".into()));
     }
 }
 
