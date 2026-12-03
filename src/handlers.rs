@@ -411,7 +411,7 @@ pub async fn list_vertical_services(
     // Fetch registered vertical services with their admin_ui metadata.
     // The admin_ui JSON was populated by `sentin8-cli vertical enroll`.
     let rows = sqlx::query(
-        r#"SELECT service_type, admin_ui FROM vertical_services
+        r#"SELECT service_type, subdomain, admin_ui FROM vertical_services
            WHERE admin_ui IS NOT NULL AND admin_ui != 'null'::jsonb
            ORDER BY service_type"#,
     )
@@ -443,6 +443,7 @@ pub async fn list_vertical_services(
         .into_iter()
         .filter_map(|r| {
             let service_type: String = r.get("service_type");
+            let subdomain: String = r.get("subdomain");
             let admin_ui: serde_json::Value = r.get("admin_ui");
 
             // admin_ui can be either a single service descriptor (object)
@@ -484,6 +485,7 @@ pub async fn list_vertical_services(
                     };
 
                     Some(VerticalServiceResponse {
+                        subdomain: subdomain.clone(),
                         service: svc
                             .get("service")
                             .and_then(|v| v.as_str())
@@ -535,6 +537,10 @@ pub struct VerticalServicesQuery {
 pub struct VerticalServiceResponse {
     /// The service.
     pub service: String,
+    /// The registry subdomain - the proxy service name a console uses to
+    /// reach this service (`bank8-ledger`, `ai`). Composing apps derive
+    /// nothing; the registry is the source of truth.
+    pub subdomain: String,
     /// The label.
     pub label: String,
     /// The icon.
