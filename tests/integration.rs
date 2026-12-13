@@ -428,12 +428,18 @@ mod unit {
     #[test]
     fn branding_merge_app_overrides_env_and_org() {
         // app wins over env, env wins over org, org is the floor.
-        assert_eq!(pick(&[Some("org"), Some("env"), Some("app")]), Some("app".into()));
+        assert_eq!(
+            pick(&[Some("org"), Some("env"), Some("app")]),
+            Some("app".into())
+        );
         assert_eq!(pick(&[Some("org"), Some("env"), None]), Some("env".into()));
         assert_eq!(pick(&[Some("org"), None, None]), Some("org".into()));
         // An empty string is "unset", so it falls through (theme_mode defaults
         // to '' in the column).
-        assert_eq!(pick(&[Some("org"), Some(""), Some("app")]), Some("app".into()));
+        assert_eq!(
+            pick(&[Some("org"), Some(""), Some("app")]),
+            Some("app".into())
+        );
         assert_eq!(pick(&[Some("org"), Some(""), None]), Some("org".into()));
     }
 
@@ -879,6 +885,354 @@ async fn set_service_writes_event_in_same_transaction() {
         .bind(org_id)
         .execute(&pool)
         .await;
+}
+
+#[tokio::test]
+async fn org_update_finds_the_org_under_row_security() {
+    // Regression: `organizations` is FORCE-RLS'd and its SELECT policy shows
+    // a row only to that org's own context or to the SYSTEM env. The update
+    // handler once read its before-snapshot straight off the pool, which
+    // carries NO context, so the row was invisible and every valid update
+    // of an existing org was reported as 404. The handler must find the row
+    // and apply the change; this test drives the real handler against the
+    // real table, so it fails on a context-less read.
+    let Some((app, issuer)) = spawn_app().await else {
+        return;
+    };
+
+    let org_id = Uuid::new_v4();
+    let pool = spawn_pool().await;
+    let slug = format!("upd-{org_id}");
+    let original_domain = format!("{org_id}.before.test");
+    let updated_domain = format!("{org_id}.after.test");
+    let env_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO organizations (id, slug, display_name, domain)
+           VALUES ($1, $2, $3, $4)"#,
+    )
+    .bind(org_id)
+    .bind(&slug)
+    .bind("Update Row Security Org")
+    .bind(&original_domain)
+    .execute(&pool)
+    .await
+    .expect("seed org");
+    // The org's environment: the update must name it in the event it
+    // emits, so a consumer that re-addresses this org's apps has the
+    // tenant context it needs without any cross-tenant visibility.
+    sqlx::query(
+        r#"INSERT INTO environments (id, org_id, slug, display_name)
+           VALUES ($1, $2, 'demo', 'Demo')"#,
+    )
+    .bind(env_id)
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed env");
+
+    let admin_tok = issuer.token(
+        &format!("admin-{}", uuid::Uuid::new_v4()),
+        ENV_A,
+        "sentin8:sys:admin",
+        300,
+    );
+    let body = serde_json::json!({ "custom_domain": updated_domain });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/v1/org/{org_id}"))
+                .header("authorization", format!("Bearer {admin_tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let resp_body = body_string(resp).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "updating an existing org must not be reported as not found: {resp_body}"
+    );
+
+    let returned: serde_json::Value = serde_json::from_str(&resp_body).expect("org json");
+    assert_eq!(
+        returned.get("id").and_then(|v| v.as_str()),
+        Some(org_id.to_string().as_str()),
+        "the response must name the org that was updated"
+    );
+
+    // The row itself, read back through the seeded superuser pool.
+    let stored_domain: String =
+        sqlx::query_scalar("SELECT domain FROM sys.organizations WHERE id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read domain back");
+    assert_eq!(
+        stored_domain, updated_domain,
+        "the new domain must be the one stored"
+    );
+    let stored_slug: String =
+        sqlx::query_scalar("SELECT slug FROM sys.organizations WHERE id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read slug back");
+    assert_eq!(stored_slug, slug, "an update must not change the slug");
+
+    // The audit trail must record the domain change, before and after.
+    let audit: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT after_state FROM sys.audit_journal WHERE action = 'update' AND target_resource_type = 'organization' AND target_resource_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(org_id.to_string())
+    .fetch_optional(&pool)
+    .await
+    .expect("audit read");
+    let after_domain = audit
+        .as_ref()
+        .and_then(|v| v.get("domain"))
+        .and_then(|v| v.as_str());
+    assert_eq!(
+        after_domain,
+        Some(updated_domain.as_str()),
+        "the audit entry must record the new domain"
+    );
+
+    // The org-updated event must carry the new domain and the org's
+    // environments: the app service consumes it to re-address the org's
+    // app instances, and it is NOBYPASSRLS - without an env id it could
+    // not see the org's rows at all.
+    let event: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT payload FROM sys.outbox WHERE event_type = 'sentin8:sys:org:updated' AND payload->>'org_id' = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(org_id.to_string())
+    .fetch_optional(&pool)
+    .await
+    .expect("event read");
+    let event = event.expect("an org update must emit an org-updated event");
+    assert_eq!(
+        event.get("org_domain").and_then(|v| v.as_str()),
+        Some(updated_domain.as_str()),
+        "the event must name the new domain"
+    );
+    let envs: Vec<String> = event
+        .get("env_ids")
+        .and_then(|v| v.as_array())
+        .expect("the event must carry env_ids")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        envs,
+        vec![env_id.to_string()],
+        "the event must name exactly the org's environments"
+    );
+
+    let _ = sqlx::query("DELETE FROM sys.environments WHERE id = $1")
+        .bind(env_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM sys.organizations WHERE id = $1")
+        .bind(org_id)
+        .execute(&pool)
+        .await;
+}
+
+/// Seed one organization with the given domain, one environment, and one
+/// active app instance whose STORED address was built against a previous
+/// domain. Mirrors a tenant whose org domain was changed after install: the
+/// row's `hostname` is stale, while `app_slug`, the env slug and the org's
+/// CURRENT domain are the inputs the address rule uses.
+async fn seed_stale_app_instance(
+    pool: &sqlx::PgPool,
+    org_domain: &str,
+    stored_host_domain: &str,
+    domain_type: &str,
+) -> (Uuid, Uuid, String) {
+    let org_id = Uuid::new_v4();
+    let env_id = Uuid::new_v4();
+    let stored_host = format!("ebank.demo.{stored_host_domain}");
+    sqlx::query(
+        r#"INSERT INTO organizations (id, slug, display_name, domain)
+           VALUES ($1, $2, $3, $4)"#,
+    )
+    .bind(org_id)
+    .bind(format!("resolve-{org_id}"))
+    .bind("Resolver Org")
+    .bind(org_domain)
+    .execute(pool)
+    .await
+    .expect("seed org");
+    sqlx::query(
+        r#"INSERT INTO environments (id, org_id, slug, display_name)
+           VALUES ($1, $2, 'demo', 'Demo')"#,
+    )
+    .bind(env_id)
+    .bind(org_id)
+    .execute(pool)
+    .await
+    .expect("seed env");
+    sqlx::query(
+        r#"INSERT INTO app_instances
+             (org_id, env_id, app_slug, hostname, sentin8_bff_hostname,
+              domain_type, status)
+           VALUES ($1, $2, 'bank8-ebank', $3, $4, $5, 'active')"#,
+    )
+    .bind(org_id)
+    .bind(env_id)
+    .bind(&stored_host)
+    .bind(format!("bff.{stored_host}"))
+    .bind(domain_type)
+    .execute(pool)
+    .await
+    .expect("seed app instance");
+    (org_id, env_id, stored_host)
+}
+
+async fn cleanup_stale_app_instance(pool: &sqlx::PgPool, org_id: Uuid, env_id: Uuid) {
+    let _ = sqlx::query("DELETE FROM sys.app_instances WHERE env_id = $1")
+        .bind(env_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM sys.environments WHERE id = $1")
+        .bind(env_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM sys.organizations WHERE id = $1")
+        .bind(org_id)
+        .execute(pool)
+        .await;
+}
+
+async fn resolve_as_bff(
+    app: &Router,
+    issuer: &TestIssuer,
+    hostname: &str,
+) -> (StatusCode, serde_json::Value) {
+    let tok = issuer.token("bff-delegator", ENV_A, "sentin8:sys:instances:read", 300);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/resolve/hostname?hostname={hostname}"))
+                .header("authorization", format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = body_string(resp).await;
+    let json = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+#[tokio::test]
+async fn resolver_finds_an_app_by_the_address_its_current_domain_implies() {
+    // Regression: an app instance stores the address it was given at
+    // install, `{app}.{env}.{org_domain}`. When the org's domain changes
+    // that stored string goes stale. The resolver once matched ONLY the
+    // stored string, so the app was unreachable on its correct name until
+    // someone reinstalled it. It must match the instance by the address
+    // its CURRENT domain implies.
+    let Some((app, issuer)) = spawn_app().await else {
+        return;
+    };
+    let pool = spawn_pool().await;
+
+    let new_domain = format!("{}.new.test", Uuid::new_v4());
+    let old_domain = format!("{}.old.test", Uuid::new_v4());
+    let (org_id, env_id, _stored) =
+        seed_stale_app_instance(&pool, &new_domain, &old_domain, "default").await;
+
+    // The address the CURRENT domain implies, for the app and for its BFF.
+    for host in [
+        format!("bank8-ebank.demo.{new_domain}"),
+        format!("bff.bank8-ebank.demo.{new_domain}"),
+    ] {
+        let (status, body) = resolve_as_bff(&app, &issuer, &host).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the app must resolve on its current address {host}: {body}"
+        );
+        assert_eq!(
+            body.get("service").and_then(|v| v.as_str()),
+            Some("sentin8:web"),
+            "an app address resolves to the web host"
+        );
+        assert_eq!(
+            body.get("org_id").and_then(|v| v.as_str()),
+            Some(org_id.to_string().as_str()),
+            "the resolved org must be the instance's org"
+        );
+        assert_eq!(
+            body.get("env_id").and_then(|v| v.as_str()),
+            Some(env_id.to_string().as_str()),
+            "the resolved env must be the instance's env"
+        );
+    }
+
+    // The stale stored address must STILL resolve: the stored row is
+    // authoritative until the app service repairs it, and nothing may
+    // break a name that worked a moment ago.
+    let (status, _body) = resolve_as_bff(&app, &issuer, &_stored).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the previously stored address must keep resolving"
+    );
+
+    // A name under the PREVIOUS domain that was never stored must not
+    // resolve to this instance: derivation uses the CURRENT domain only.
+    let never_stored = format!("bank8-ebank.prod.{new_domain}");
+    let (status, _body) = resolve_as_bff(&app, &issuer, &never_stored).await;
+    assert_ne!(
+        status,
+        StatusCode::OK,
+        "an address for an env the instance is not in must not resolve"
+    );
+
+    cleanup_stale_app_instance(&pool, org_id, env_id).await;
+}
+
+#[tokio::test]
+async fn resolver_never_derives_a_custom_app_address() {
+    // A `custom` address is the operator's own choice: a subdomain label
+    // they picked, verified by DNS. Deriving it from the address rule
+    // would let a request for a rule-shaped name reach an instance whose
+    // real address is something else. Only the stored form may match.
+    let Some((app, issuer)) = spawn_app().await else {
+        return;
+    };
+    let pool = spawn_pool().await;
+
+    let org_domain = format!("{}.custom.test", Uuid::new_v4());
+    let (org_id, env_id, stored) =
+        seed_stale_app_instance(&pool, &org_domain, &org_domain, "custom").await;
+
+    let derived = format!("bank8-ebank.demo.{org_domain}");
+    let (status, body) = resolve_as_bff(&app, &issuer, &derived).await;
+    assert_ne!(
+        status,
+        StatusCode::OK,
+        "a custom instance must not be matched by a derived address: {body}"
+    );
+
+    let (status, body) = resolve_as_bff(&app, &issuer, &stored).await;
+    assert_eq!(status, StatusCode::OK, "its stored address still resolves");
+    assert_eq!(
+        body.get("org_id").and_then(|v| v.as_str()),
+        Some(org_id.to_string().as_str())
+    );
+
+    cleanup_stale_app_instance(&pool, org_id, env_id).await;
 }
 
 #[tokio::test]

@@ -1055,17 +1055,23 @@ pub async fn update_org(
     .await?;
     authorize_org(&a, id, &state.pool).await?;
 
+    // The organizations table is FORCE-RLS'd, and its SELECT policy shows a
+    // row only to its own org context or to the SYSTEM env. A lookup run
+    // directly on the pool carries no context at all, so it returns zero
+    // rows and a valid update was reported as 404. The snapshot is read in
+    // the same transaction, under the same context, as the update itself:
+    // one row, read once, then mutated.
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
     let before = sqlx::query_as::<_, OrgRow>(
         "SELECT id, slug, display_name, status, domain, created_at FROM organizations WHERE id = $1",
     )
     .bind(id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(err_db)?
     .ok_or_else(not_found)?;
 
-    let mut tx = state.pool.begin().await.map_err(err_db)?;
-    set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
     let row = sqlx::query_as::<_, OrgRow>(
         r#"UPDATE organizations
            SET display_name = COALESCE($2, display_name),
@@ -1089,13 +1095,24 @@ pub async fn update_org(
         "update",
         "organization",
         &id.to_string(),
-        Some(serde_json::json!({ "display_name": before.display_name, "status": before.status })),
-        Some(serde_json::json!({ "display_name": row.display_name, "status": row.status })),
+        Some(serde_json::json!({ "display_name": before.display_name, "status": before.status, "domain": before.domain })),
+        Some(serde_json::json!({ "display_name": row.display_name, "status": row.status, "domain": row.domain })),
     )
     .await;
 
     // Stories - emit sys.org.updated to system org/env, same tx.
     set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
+    // The org's environments ride the event: a consumer that must act on
+    // this org (the app service re-addressing its app instances when the
+    // domain changes) holds NOBYPASSRLS and cannot list an org's envs from
+    // an org id alone. One env id is the tenant context that makes the
+    // org's own rows visible; every env id lets it repair each env's apps.
+    let org_env_ids: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM environments WHERE org_id = $1 ORDER BY created_at")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(err_db)?;
     // payload-complete org snapshot (see the org:created emit).
     emit_sentin8_sys_event_tx(
         &mut tx,
@@ -1106,6 +1123,7 @@ pub async fn update_org(
             "org_slug": row.slug,
             "org_display_name": row.display_name,
             "org_domain": row.domain,
+            "env_ids": org_env_ids,
             "status": row.status,
         }),
     )
@@ -3602,9 +3620,11 @@ pub async fn get_org_branding(
     .fetch_optional(&state.pool)
     .await
     .map_err(err_db)?;
-    Ok(Json(row.as_ref().map(row_to_branding).unwrap_or(
-        BrandingResponse::default(),
-    )))
+    Ok(Json(
+        row.as_ref()
+            .map(row_to_branding)
+            .unwrap_or(BrandingResponse::default()),
+    ))
 }
 
 /// `PUT /v1/org/{org_id}/branding` - set org-level branding.
@@ -3664,13 +3684,21 @@ pub async fn set_org_branding(
                      sign_in_text, privacy_url, terms_url"#,
     )
     .bind(org_id)
-    .bind(&req.logo_url).bind(&req.logo_icon_url)
-    .bind(&req.logo_url_light).bind(&req.logo_icon_url_light)
-    .bind(&req.primary_color).bind(&req.accent_color)
-    .bind(&req.font_family).bind(req.theme_mode.as_deref().unwrap_or(""))
-    .bind(&req.custom_css).bind(&req.sign_in_text)
-    .bind(&req.privacy_url).bind(&req.terms_url)
-    .fetch_one(&mut *tx).await.map_err(err_db)?;
+    .bind(&req.logo_url)
+    .bind(&req.logo_icon_url)
+    .bind(&req.logo_url_light)
+    .bind(&req.logo_icon_url_light)
+    .bind(&req.primary_color)
+    .bind(&req.accent_color)
+    .bind(&req.font_family)
+    .bind(req.theme_mode.as_deref().unwrap_or(""))
+    .bind(&req.custom_css)
+    .bind(&req.sign_in_text)
+    .bind(&req.privacy_url)
+    .bind(&req.terms_url)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(err_db)?;
     audit_tx(&mut tx, &a, "update", "branding", "org", None, None).await;
     // Stories - emit sys.branding.org.updated, same tx.
     set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
@@ -3721,9 +3749,11 @@ pub async fn get_env_branding(
     )
     .bind(org_id).bind(env_id)
     .fetch_optional(&state.pool).await.map_err(err_db)?;
-    Ok(Json(row.as_ref().map(row_to_branding).unwrap_or(
-        BrandingResponse::default(),
-    )))
+    Ok(Json(
+        row.as_ref()
+            .map(row_to_branding)
+            .unwrap_or(BrandingResponse::default()),
+    ))
 }
 
 /// `PUT /v1/env/{env_id}/branding` - set env-level branding.
@@ -3780,14 +3810,23 @@ pub async fn set_env_branding(
                      primary_color, accent_color, font_family, theme_mode, custom_css,
                      sign_in_text, privacy_url, terms_url"#,
     )
-    .bind(org_id).bind(env_id)
-    .bind(&req.logo_url).bind(&req.logo_icon_url)
-    .bind(&req.logo_url_light).bind(&req.logo_icon_url_light)
-    .bind(&req.primary_color).bind(&req.accent_color)
-    .bind(&req.font_family).bind(req.theme_mode.as_deref().unwrap_or(""))
-    .bind(&req.custom_css).bind(&req.sign_in_text)
-    .bind(&req.privacy_url).bind(&req.terms_url)
-    .fetch_one(&mut *tx).await.map_err(err_db)?;
+    .bind(org_id)
+    .bind(env_id)
+    .bind(&req.logo_url)
+    .bind(&req.logo_icon_url)
+    .bind(&req.logo_url_light)
+    .bind(&req.logo_icon_url_light)
+    .bind(&req.primary_color)
+    .bind(&req.accent_color)
+    .bind(&req.font_family)
+    .bind(req.theme_mode.as_deref().unwrap_or(""))
+    .bind(&req.custom_css)
+    .bind(&req.sign_in_text)
+    .bind(&req.privacy_url)
+    .bind(&req.terms_url)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(err_db)?;
     audit_tx(&mut tx, &a, "update", "branding", "env", None, None).await;
     // Stories - emit sys.branding.env.updated, same tx.
     emit_sentin8_sys_event_tx(
@@ -3820,9 +3859,8 @@ fn merge_branding_layers(layers: &[Option<sqlx::postgres::PgRow>]) -> BrandingRe
             .filter(|s| !s.is_empty())
     };
     // Most-specific layer wins: iterate in reverse and take the first hit.
-    let pick = |col: &str| -> Option<String> {
-        layers.iter().rev().find_map(|layer| get_str(layer, col))
-    };
+    let pick =
+        |col: &str| -> Option<String> { layers.iter().rev().find_map(|layer| get_str(layer, col)) };
     BrandingResponse {
         logo_url: pick("logo_url"),
         logo_icon_url: pick("logo_icon_url"),
@@ -3919,9 +3957,14 @@ pub async fn get_merged_branding(
     authorize_org(&a, org_id, &state.pool).await?;
     let org = read_branding_scope(&state.pool, env_id, org_id, None, None, "org").await?;
     let env = read_branding_scope(&state.pool, env_id, org_id, Some(env_id), None, "env").await?;
-    let app_id = q.get("app_id").map(|s| s.as_str()).filter(|s| !s.is_empty());
+    let app_id = q
+        .get("app_id")
+        .map(|s| s.as_str())
+        .filter(|s| !s.is_empty());
     let app = match app_id {
-        Some(id) => read_branding_scope(&state.pool, env_id, org_id, Some(env_id), Some(id), "app").await?,
+        Some(id) => {
+            read_branding_scope(&state.pool, env_id, org_id, Some(env_id), Some(id), "app").await?
+        }
         None => None,
     };
     Ok(Json(merge_branding_layers(&[org, env, app])))
@@ -3959,7 +4002,15 @@ pub async fn get_app_branding(
     .await?;
     let org_id = resolve_org_id(&state.pool, env_id).await?;
     authorize_org(&a, org_id, &state.pool).await?;
-    let row = read_branding_scope(&state.pool, env_id, org_id, Some(env_id), Some(&app_id), "app").await?;
+    let row = read_branding_scope(
+        &state.pool,
+        env_id,
+        org_id,
+        Some(env_id),
+        Some(&app_id),
+        "app",
+    )
+    .await?;
     Ok(Json(row.as_ref().map(row_to_branding).unwrap_or_default()))
 }
 
@@ -4021,14 +4072,24 @@ pub async fn set_app_branding(
                      primary_color, accent_color, font_family, theme_mode, custom_css,
                      sign_in_text, privacy_url, terms_url"#,
     )
-    .bind(org_id).bind(env_id).bind(&app_id)
-    .bind(&req.logo_url).bind(&req.logo_icon_url)
-    .bind(&req.logo_url_light).bind(&req.logo_icon_url_light)
-    .bind(&req.primary_color).bind(&req.accent_color)
-    .bind(&req.font_family).bind(req.theme_mode.as_deref().unwrap_or(""))
-    .bind(&req.custom_css).bind(&req.sign_in_text)
-    .bind(&req.privacy_url).bind(&req.terms_url)
-    .fetch_one(&mut *tx).await.map_err(err_db)?;
+    .bind(org_id)
+    .bind(env_id)
+    .bind(&app_id)
+    .bind(&req.logo_url)
+    .bind(&req.logo_icon_url)
+    .bind(&req.logo_url_light)
+    .bind(&req.logo_icon_url_light)
+    .bind(&req.primary_color)
+    .bind(&req.accent_color)
+    .bind(&req.font_family)
+    .bind(req.theme_mode.as_deref().unwrap_or(""))
+    .bind(&req.custom_css)
+    .bind(&req.sign_in_text)
+    .bind(&req.privacy_url)
+    .bind(&req.terms_url)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(err_db)?;
     audit_tx(&mut tx, &a, "update", "branding", "app", None, None).await;
     set_rls_context(&mut tx, env_id).await;
     emit_sentin8_sys_event_tx(
@@ -4080,8 +4141,12 @@ pub async fn delete_app_branding(
     sqlx::query(
         "DELETE FROM branding WHERE org_id = $1 AND env_id = $2 AND app_id = $3 AND scope = 'app'",
     )
-    .bind(org_id).bind(env_id).bind(&app_id)
-    .execute(&mut *tx).await.map_err(err_db)?;
+    .bind(org_id)
+    .bind(env_id)
+    .bind(&app_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(err_db)?;
     audit_tx(&mut tx, &a, "delete", "branding", "app", None, None).await;
     set_rls_context(&mut tx, env_id).await;
     emit_sentin8_sys_event_tx(
@@ -4362,8 +4427,7 @@ pub async fn get_tenant_snapshot(
         .ok_or_else(|| {
             (
                 StatusCode::NOT_FOUND,
-                "caller token carries no service_type claim (scoped discovery)"
-                    .to_string(),
+                "caller token carries no service_type claim (scoped discovery)".to_string(),
             )
         })?;
 
@@ -4608,6 +4672,58 @@ pub async fn resolve_hostname(
             env_id: r.try_get::<Uuid, _>("env_id").ok().map(|u| u.to_string()),
             app_id: r.try_get::<Uuid, _>("id").ok().map(|u| u.to_string()),
         }));
+    }
+
+    // 1b. App-instance derived hostname. An instance stores the address it
+    // was given at install, but that address is a FUNCTION of the org's
+    // domain: `{app}.{env}.{org_domain}`. When the org's domain changes the
+    // stored string goes stale while the instance itself is unchanged, so
+    // the instance is matched by the address its CURRENT domain implies.
+    // Only `default` addresses are derived here: a `custom` address is the
+    // operator's own choice and is matched only by its stored form above.
+    let addr = host.strip_prefix("bff.").unwrap_or(&host);
+    let addr_labels: Vec<&str> = addr.split('.').collect();
+    if addr_labels.len() >= 3 {
+        let app_label = addr_labels[0];
+        let env_label = addr_labels[1];
+        let org_suffix = addr_labels[2..].join(".");
+        let derived_app_row = sqlx::query(
+            r#"SELECT a.id, a.org_id, a.env_id
+               FROM app_instances a
+               JOIN environments e ON e.id = a.env_id
+               JOIN organizations o ON o.id = a.org_id
+               WHERE a.status = 'active'
+                 AND a.domain_type = 'default'
+                 AND LOWER(e.slug) = LOWER($1)
+                 AND LOWER(o.domain) = LOWER($2)
+                 AND (LOWER(a.app_slug) = LOWER($3) OR LOWER(a.subdomain) = LOWER($3))
+               LIMIT 1"#,
+        )
+        .bind(env_label)
+        .bind(&org_suffix)
+        .bind(app_label)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(err_db)?;
+        if let Some(r) = derived_app_row {
+            audit(
+                &state.pool,
+                &a,
+                "resolve",
+                "hostname",
+                &host,
+                None,
+                Some(serde_json::json!({ "via": "app_instance_derived" })),
+            )
+            .await;
+            return Ok(Json(HostnameResolveResponse {
+                hostname: host,
+                service: "sentin8:web".to_string(),
+                org_id: r.try_get::<Uuid, _>("org_id").ok().map(|u| u.to_string()),
+                env_id: r.try_get::<Uuid, _>("env_id").ok().map(|u| u.to_string()),
+                app_id: r.try_get::<Uuid, _>("id").ok().map(|u| u.to_string()),
+            }));
+        }
     }
 
     // 2. Org-domain suffix walk (the sentin8-tls deduce logic, owner side):
