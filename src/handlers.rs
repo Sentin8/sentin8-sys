@@ -3526,6 +3526,9 @@ pub struct BrandingResponse {
     pub accent_color: Option<String>,
     /// The font family.
     pub font_family: Option<String>,
+    /// The URL of the tenant's brand typeface file, re-served same-origin
+    /// by the hosted UI (see Sentin8:Auth `GET /v1/branding/font`).
+    pub font_url: Option<String>,
     /// The theme mode.
     pub theme_mode: String,
     /// The custom css.
@@ -3555,6 +3558,9 @@ pub struct SetBrandingRequest {
     pub accent_color: Option<String>,
     /// The font family.
     pub font_family: Option<String>,
+    /// The URL of the tenant's brand typeface file, re-served same-origin
+    /// by the hosted UI (see Sentin8:Auth `GET /v1/branding/font`).
+    pub font_url: Option<String>,
     /// The theme mode.
     pub theme_mode: Option<String>,
     /// The custom css.
@@ -3576,6 +3582,7 @@ fn row_to_branding(row: &sqlx::postgres::PgRow) -> BrandingResponse {
         primary_color: row.get("primary_color"),
         accent_color: row.get("accent_color"),
         font_family: row.get("font_family"),
+        font_url: row.get("font_url"),
         theme_mode: row.get("theme_mode"),
         custom_css: row.get("custom_css"),
         sign_in_text: row.get("sign_in_text"),
@@ -3613,7 +3620,7 @@ pub async fn get_org_branding(
     .await?;
     authorize_org(&a, org_id, &state.pool).await?;
     let row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
+        r#"SELECT logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, font_url, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
            FROM branding WHERE org_id = $1 AND env_id IS NULL AND scope = 'org'"#,
     )
     .bind(org_id)
@@ -3667,21 +3674,22 @@ pub async fn set_org_branding(
     let row = sqlx::query(
         r#"INSERT INTO branding (org_id, env_id, app_id, scope,
                  logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
-                 primary_color, accent_color, font_family, theme_mode, custom_css,
-                 sign_in_text, privacy_url, terms_url)
+                 primary_color, accent_color, font_family, font_url, theme_mode,
+                 custom_css, sign_in_text, privacy_url, terms_url)
            VALUES ($1, NULL, NULL, 'org',
-                 $2, $3, $4, $5, $6, $7, $8, COALESCE($9, ''), $10, $11, $12, $13)
+                 $2, $3, $4, $5, $6, $7, $8, $14, COALESCE($9, ''), $10, $11, $12, $13)
            ON CONFLICT ON CONSTRAINT branding_scope_key
            DO UPDATE SET logo_url = EXCLUDED.logo_url, logo_icon_url = EXCLUDED.logo_icon_url,
               logo_url_light = EXCLUDED.logo_url_light,
               logo_icon_url_light = EXCLUDED.logo_icon_url_light,
               primary_color = EXCLUDED.primary_color, accent_color = EXCLUDED.accent_color,
-              font_family = EXCLUDED.font_family, theme_mode = EXCLUDED.theme_mode,
+              font_family = EXCLUDED.font_family, font_url = EXCLUDED.font_url,
+              theme_mode = EXCLUDED.theme_mode,
               custom_css = EXCLUDED.custom_css, sign_in_text = EXCLUDED.sign_in_text,
               privacy_url = EXCLUDED.privacy_url, terms_url = EXCLUDED.terms_url, updated_at = now()
            RETURNING logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
-                     primary_color, accent_color, font_family, theme_mode, custom_css,
-                     sign_in_text, privacy_url, terms_url"#,
+                     primary_color, accent_color, font_family, font_url, theme_mode,
+                     custom_css, sign_in_text, privacy_url, terms_url"#,
     )
     .bind(org_id)
     .bind(&req.logo_url)
@@ -3696,6 +3704,7 @@ pub async fn set_org_branding(
     .bind(&req.sign_in_text)
     .bind(&req.privacy_url)
     .bind(&req.terms_url)
+    .bind(&req.font_url)
     .fetch_one(&mut *tx)
     .await
     .map_err(err_db)?;
@@ -3744,7 +3753,7 @@ pub async fn get_env_branding(
     let org_id = resolve_org_id(&state.pool, env_id).await?;
     authorize_org(&a, org_id, &state.pool).await?;
     let row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
+        r#"SELECT logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, font_url, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
            FROM branding WHERE org_id = $1 AND env_id = $2 AND scope = 'env'"#,
     )
     .bind(org_id).bind(env_id)
@@ -3794,21 +3803,22 @@ pub async fn set_env_branding(
     let row = sqlx::query(
         r#"INSERT INTO branding (org_id, env_id, app_id, scope,
                  logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
-                 primary_color, accent_color, font_family, theme_mode, custom_css,
-                 sign_in_text, privacy_url, terms_url)
+                 primary_color, accent_color, font_family, font_url, theme_mode,
+                 custom_css, sign_in_text, privacy_url, terms_url)
            VALUES ($1, $2, NULL, 'env',
-                 $3, $4, $5, $6, $7, $8, $9, COALESCE($10, ''), $11, $12, $13, $14)
+                 $3, $4, $5, $6, $7, $8, $9, $15, COALESCE($10, ''), $11, $12, $13, $14)
            ON CONFLICT ON CONSTRAINT branding_scope_key
            DO UPDATE SET logo_url = EXCLUDED.logo_url, logo_icon_url = EXCLUDED.logo_icon_url,
               logo_url_light = EXCLUDED.logo_url_light,
               logo_icon_url_light = EXCLUDED.logo_icon_url_light,
               primary_color = EXCLUDED.primary_color, accent_color = EXCLUDED.accent_color,
-              font_family = EXCLUDED.font_family, theme_mode = EXCLUDED.theme_mode,
+              font_family = EXCLUDED.font_family, font_url = EXCLUDED.font_url,
+              theme_mode = EXCLUDED.theme_mode,
               custom_css = EXCLUDED.custom_css, sign_in_text = EXCLUDED.sign_in_text,
               privacy_url = EXCLUDED.privacy_url, terms_url = EXCLUDED.terms_url, updated_at = now()
            RETURNING logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
-                     primary_color, accent_color, font_family, theme_mode, custom_css,
-                     sign_in_text, privacy_url, terms_url"#,
+                     primary_color, accent_color, font_family, font_url, theme_mode,
+                     custom_css, sign_in_text, privacy_url, terms_url"#,
     )
     .bind(org_id)
     .bind(env_id)
@@ -3824,6 +3834,7 @@ pub async fn set_env_branding(
     .bind(&req.sign_in_text)
     .bind(&req.privacy_url)
     .bind(&req.terms_url)
+    .bind(&req.font_url)
     .fetch_one(&mut *tx)
     .await
     .map_err(err_db)?;
@@ -3844,7 +3855,7 @@ pub async fn set_env_branding(
 /// Column list shared by every branding read (keeps the merge layers and
 /// the single-scope readers on one projection).
 const BRANDING_COLS: &str =
-    "logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url";
+    "logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, font_url, theme_mode, custom_css, sign_in_text, privacy_url, terms_url";
 
 /// Merge branding rows org -> env -> app, per field, non-empty wins.
 ///
@@ -3869,6 +3880,7 @@ fn merge_branding_layers(layers: &[Option<sqlx::postgres::PgRow>]) -> BrandingRe
         primary_color: pick("primary_color"),
         accent_color: pick("accent_color"),
         font_family: pick("font_family"),
+        font_url: pick("font_url"),
         theme_mode: pick("theme_mode").unwrap_or_default(),
         custom_css: pick("custom_css"),
         sign_in_text: pick("sign_in_text"),
@@ -4056,21 +4068,22 @@ pub async fn set_app_branding(
     let row = sqlx::query(
         r#"INSERT INTO branding (org_id, env_id, app_id, scope,
                  logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
-                 primary_color, accent_color, font_family, theme_mode, custom_css,
-                 sign_in_text, privacy_url, terms_url)
+                 primary_color, accent_color, font_family, font_url, theme_mode,
+                 custom_css, sign_in_text, privacy_url, terms_url)
            VALUES ($1, $2, $3, 'app',
-                 $4, $5, $6, $7, $8, $9, $10, COALESCE($11, ''), $12, $13, $14, $15)
+                 $4, $5, $6, $7, $8, $9, $10, $16, COALESCE($11, ''), $12, $13, $14, $15)
            ON CONFLICT ON CONSTRAINT branding_scope_key
            DO UPDATE SET logo_url = EXCLUDED.logo_url, logo_icon_url = EXCLUDED.logo_icon_url,
               logo_url_light = EXCLUDED.logo_url_light,
               logo_icon_url_light = EXCLUDED.logo_icon_url_light,
               primary_color = EXCLUDED.primary_color, accent_color = EXCLUDED.accent_color,
-              font_family = EXCLUDED.font_family, theme_mode = EXCLUDED.theme_mode,
+              font_family = EXCLUDED.font_family, font_url = EXCLUDED.font_url,
+              theme_mode = EXCLUDED.theme_mode,
               custom_css = EXCLUDED.custom_css, sign_in_text = EXCLUDED.sign_in_text,
               privacy_url = EXCLUDED.privacy_url, terms_url = EXCLUDED.terms_url, updated_at = now()
            RETURNING logo_url, logo_icon_url, logo_url_light, logo_icon_url_light,
-                     primary_color, accent_color, font_family, theme_mode, custom_css,
-                     sign_in_text, privacy_url, terms_url"#,
+                     primary_color, accent_color, font_family, font_url, theme_mode,
+                     custom_css, sign_in_text, privacy_url, terms_url"#,
     )
     .bind(org_id)
     .bind(env_id)
@@ -4087,6 +4100,7 @@ pub async fn set_app_branding(
     .bind(&req.sign_in_text)
     .bind(&req.privacy_url)
     .bind(&req.terms_url)
+    .bind(&req.font_url)
     .fetch_one(&mut *tx)
     .await
     .map_err(err_db)?;

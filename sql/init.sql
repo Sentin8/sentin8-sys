@@ -177,6 +177,11 @@ CREATE TABLE IF NOT EXISTS sys.branding (
     primary_color   TEXT,
     accent_color    TEXT,
     font_family     TEXT,
+    -- The tenant's brand typeface as a servable asset. `font_family` names
+    -- the face; this is where its file lives. The hosted UI never loads it
+    -- from the tenant's origin directly (the platform CSP is font-src
+    -- 'self'), so auth re-serves the bytes from its own origin.
+    font_url        TEXT,
     theme_mode      TEXT NOT NULL DEFAULT '',
     custom_css      TEXT,
     sign_in_text    TEXT,

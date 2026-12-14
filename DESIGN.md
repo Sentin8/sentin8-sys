@@ -288,6 +288,14 @@ flowchart LR
 - **Light-mode assets**: `logo_url_light` / `logo_icon_url_light` exist
   because a dark logo is invisible on a light `theme_mode`. Per-field
   non-empty merge applies to them exactly like every other column.
+- **The brand typeface is two fields**: `font_family` names the face,
+  `font_url` says where its file lives. They are separate because the
+  name is what the renderer asks for while the URL is what the browser
+  must fetch, and a tenant may legitimately change one without the
+  other. The platform CSP is `font-src 'self'`, so the hosted UI never
+  loads `font_url` directly - Sentin8:Auth re-serves the bytes from its
+  own origin at `GET /v1/branding/font`. `font_url` is therefore an
+  upstream source, not a browser-facing URL.
 - **Read paths**: `GET /v1/env/{env_id}/branding/merged` merges org → env
   (admin preview); `GET /v1/env/{env_id}/branding/merged?app_id=…` adds
   the app row. Sentin8:Auth's `GET /v1/branding?client_id=…` performs the

@@ -7,7 +7,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.1.0"
+    "version": "1.0.0"
   },
   "paths": {
     "/v1/admin/attributes": {
@@ -1328,6 +1328,155 @@
         ]
       }
     },
+    "/v1/env/{env_id}/applications/{app_id}/branding": {
+      "get": {
+        "tags": [
+          "sys"
+        ],
+        "summary": "`GET /v1/env/{env_id}/applications/{app_id}/branding` - app-scope branding.\nFetch app-scope branding.",
+        "operationId": "branding.get-app",
+        "parameters": [
+          {
+            "name": "env_id",
+            "in": "path",
+            "description": "Environment ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "OAuth client id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "App branding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandingResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sentin8:sys:admin": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "sys"
+        ],
+        "summary": "`PUT /v1/env/{env_id}/applications/{app_id}/branding` - set app-scope branding.\nHandle set app-scope branding.",
+        "operationId": "branding.set-app",
+        "parameters": [
+          {
+            "name": "env_id",
+            "in": "path",
+            "description": "Environment ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "OAuth client id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBrandingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "App branding updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandingResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sentin8:sys:admin": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "sys"
+        ],
+        "summary": "`DELETE /v1/env/{env_id}/applications/{app_id}/branding` - clear app-scope branding.\nClear app-scope branding (the app falls back to env -> org).",
+        "operationId": "branding.delete-app",
+        "parameters": [
+          {
+            "name": "env_id",
+            "in": "path",
+            "description": "Environment ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "OAuth client id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "App branding cleared"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "sentin8:sys:admin": []
+          }
+        ]
+      }
+    },
     "/v1/env/{env_id}/archive": {
       "post": {
         "tags": [
@@ -1639,7 +1788,7 @@
         "tags": [
           "sys"
         ],
-        "summary": "`GET /v1/env/{env_id}/branding/merged` - merged org+env branding.\nFetch merged branding.",
+        "summary": "`GET /v1/env/{env_id}/branding/merged[?app_id=...]` - merged org+env(+app).\nFetch merged branding.",
         "operationId": "branding.merged",
         "parameters": [
           {
@@ -1650,6 +1799,15 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "description": "OAuth client id - merges the app-scope row over env",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -2435,7 +2593,7 @@
         "tags": [
           "sys"
         ],
-        "summary": "`GET /v1/resolve/hostname` - : the single cache-miss path for\nevery service's embedded sentin8-tls DomainResolver. Returns the\nhostname → (service, org_id, env_id, app_id) mapping so no service\nneeds SELECT grants on sys's domain tables. M2M `sentin8:sys:instances:read`,\nShield-gated, audited.\nResolve hostname.",
+        "summary": "`GET /v1/resolve/hostname` - : the single cache-miss path for\nevery service's embedded sentin8-tls DomainResolver. Returns the\nhostname \u2192 (service, org_id, env_id, app_id) mapping so no service\nneeds SELECT grants on sys's domain tables. M2M `sentin8:sys:instances:read`,\nShield-gated, audited.\nResolve hostname.",
         "operationId": "resolve_hostname",
         "parameters": [
           {
@@ -2500,8 +2658,8 @@
         "tags": [
           "sys"
         ],
-        "summary": "`GET /v1/tenants/{env_id}` - tenant-snapshot API\n(design/sentin8-vertical-data-plane-contract.md §VDC.5).",
-        "description": "The sanctioned on-demand read for a vertical service to obtain tenant\nidentity (env/org slugs, domains, auth domain) - the data fdx-style\nconsumers need to derive issuer/JWKS/callback hostnames, and the initial\nsnapshot for a vertical that boots after lifecycle events were emitted.\n\nAuthorization (three gates, all fail-closed):\n1. Bearer verify + M2M-only (`token_tp == \"m2m\"`) - user/delegated\n   tokens use the user-surface org/env APIs instead.\n2. Shield gate on `sentin8:sys:tenants:read` (grantable to workloads\n   only via `m2m_grants` - the scope lives in\n   `PLATFORM_SCOPE_VOCABULARY`, never in user role seeds).\n3. **Scoped discovery**: the caller's service identity is derived from\n   the verified `client_id` → `sys.vertical_services` registry mapping;\n   the response answers ONLY for envs where the caller's own service is\n   enabled (404 otherwise). A vertical can never enumerate tenants that\n   have not turned it on.\n\nDBX: the caller never touches `sys.*` tables - this is the owner API.\nHandle get tenant snapshot.",
+        "summary": "`GET /v1/tenants/{env_id}` - tenant-snapshot API\n(design/sentin8-vertical-data-plane-contract.md \u00a7VDC.5).",
+        "description": "The sanctioned on-demand read for a vertical service to obtain tenant\nidentity (env/org slugs, domains, auth domain) - the data fdx-style\nconsumers need to derive issuer/JWKS/callback hostnames, and the initial\nsnapshot for a vertical that boots after lifecycle events were emitted.\n\nAuthorization (three gates, all fail-closed):\n1. Bearer verify + M2M-only (`token_tp == \"m2m\"`) - user/delegated\n   tokens use the user-surface org/env APIs instead.\n2. Shield gate on `sentin8:sys:tenants:read` (grantable to workloads\n   only via `m2m_grants` - the scope lives in\n   `PLATFORM_SCOPE_VOCABULARY`, never in user role seeds).\n3. **Scoped discovery**: the caller's service identity is derived from\n   the verified `client_id` \u2192 `sys.vertical_services` registry mapping;\n   the response answers ONLY for envs where the caller's own service is\n   enabled (404 otherwise). A vertical can never enumerate tenants that\n   have not turned it on.\n\nDBX: the caller never touches `sys.*` tables - this is the owner API.\nHandle get tenant snapshot.",
         "operationId": "tenants.snapshot",
         "parameters": [
           {
@@ -2549,7 +2707,7 @@
           "sys"
         ],
         "summary": "`GET /v1/verticals/services?orgId={uuid}&envId={uuid}` - discover registered\nvertical services and their admin_ui entries, filtered by feature enablement\nfor the given org/env.",
-        "description": "Used by Sentin8:Dash at boot to build the dynamic sidebar. Returns an array\nof vertical descriptors, each containing:\n- `service` - the service type (e.g. `bank8-ledger`, `bank8-payments`)\n- `label` - display label (e.g. \"Ledger\")\n- `icon` - material icon name\n- `service_flag` - the service that must be enabled (e.g. \"ledger\")\n- `enabled` - whether the feature is enabled for this org/env\n- `pages` - array of admin_ui page definitions (route, label, ui_endpoint, data_endpoint)\nSee `sentin8-.md` for the Server-Driven UI architecture.\n`GET /v1/verticals/services` - discover registered vertical services.\nList vertical services.",
+        "description": "Used by Sentin8:Dash at boot to build the dynamic sidebar. Returns an array\nof vertical descriptors, each containing:\n- `service` - the service type (e.g. `bank8-ledger`, `bank8-payments`)\n- `label` - display label (e.g. \"Ledger\")\n- `icon` - material icon name\n- `service_flag` - the service that must be enabled (e.g. \"ledger\")\n- `enabled` - whether the feature is enabled for this org/env\n- `pages` - array of admin_ui page definitions (route, label, ui_endpoint, data_endpoint)\nSee `sentin8-architecture-principles.md` \u00a74.15 for the Server-Driven UI architecture.\n`GET /v1/verticals/services` - discover registered vertical services.\nList vertical services.",
         "operationId": "list_vertical_services",
         "parameters": [
           {
@@ -2865,7 +3023,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "Keyset cursor (SYS-2, sys DESIGN §10): return rows strictly older\nthan this timestamp. Takes precedence over `offset` - stable under\ninserts between pages (the `(env_id, timestamp DESC)` index serves it)."
+            "description": "Keyset cursor (SYS-2, sys DESIGN \u00a710): return rows strictly older\nthan this timestamp. Takes precedence over `offset` - stable under\ninserts between pages (the `(env_id, timestamp DESC)` index serves it)."
           },
           "env_id": {
             "type": [
@@ -2989,7 +3147,7 @@
       },
       "BrandingResponse": {
         "type": "object",
-        "description": "Response payload for branding.",
+        "description": "Response payload for branding.\nAll-`None` (empty `theme_mode`) is the \"tenant set nothing\" answer.",
         "required": [
           "theme_mode"
         ],
@@ -3015,19 +3173,40 @@
             ],
             "description": "The font family."
           },
+          "font_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The URL of the tenant's brand typeface file, re-served same-origin\nby the hosted UI (see Sentin8:Auth `GET /v1/branding/font`)."
+          },
           "logo_icon_url": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The logo icon URL."
+            "description": "The logo icon URL (dark/default theme)."
+          },
+          "logo_icon_url_light": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The logo icon URL for a light theme."
           },
           "logo_url": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The logo URL."
+            "description": "The logo URL (dark/default theme)."
+          },
+          "logo_url_light": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The logo URL for a light theme."
           },
           "primary_color": {
             "type": [
@@ -3251,7 +3430,7 @@
             "description": "org identifier."
           },
           "services": {
-            "description": "Service enablement states for this env (service key → enabled).\nThe services."
+            "description": "Service enablement states for this env (service key \u2192 enabled).\nThe services."
           },
           "slug": {
             "type": "string",
@@ -4117,19 +4296,40 @@
             ],
             "description": "The font family."
           },
+          "font_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The URL of the tenant's brand typeface file, re-served same-origin\nby the hosted UI (see Sentin8:Auth `GET /v1/branding/font`)."
+          },
           "logo_icon_url": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The logo icon URL."
+            "description": "The logo icon URL (dark/default theme)."
+          },
+          "logo_icon_url_light": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The logo icon URL for a light theme."
           },
           "logo_url": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The logo URL."
+            "description": "The logo URL (dark/default theme)."
+          },
+          "logo_url_light": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The logo URL for a light theme."
           },
           "primary_color": {
             "type": [
@@ -4376,6 +4576,7 @@
         "description": "Response payload for verticalservice.",
         "required": [
           "service",
+          "subdomain",
           "label",
           "icon",
           "service_flag",
@@ -4405,6 +4606,10 @@
           "service_flag": {
             "type": "string",
             "description": "The service flag."
+          },
+          "subdomain": {
+            "type": "string",
+            "description": "The registry subdomain - the proxy service name a console uses to\nreach this service (`bank8-ledger`, `ai`). Composing apps derive\nnothing; the registry is the source of truth."
           }
         }
       },
