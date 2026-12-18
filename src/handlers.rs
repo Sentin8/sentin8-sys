@@ -359,7 +359,7 @@ pub async fn readiness(
 ///
 /// Used by Sentin8:Dash at boot to build the dynamic sidebar. Returns an array
 /// of vertical descriptors, each containing:
-/// - `service` - the service type (e.g. `bank8-ledger`, `bank8-payments`)
+/// - `service` - the service type (e.g. `example-ledger`, `example-payments`)
 /// - `label` - display label (e.g. "Ledger")
 /// - `icon` - material icon name
 /// - `service_flag` - the service that must be enabled (e.g. "ledger")
@@ -538,7 +538,7 @@ pub struct VerticalServiceResponse {
     /// The service.
     pub service: String,
     /// The registry subdomain - the proxy service name a console uses to
-    /// reach this service (`bank8-ledger`, `ai`). Composing apps derive
+    /// reach this service (`example-ledger`, `ai`). Composing apps derive
     /// nothing; the registry is the source of truth.
     pub subdomain: String,
     /// The label.
@@ -2228,7 +2228,7 @@ pub async fn set_service(
     .await;
 
     // Stories - emit sys.service.updated to the system org/env stream,
-    // same tx. Downstream services (e.g. bank8-ledger) consume this
+    // same tx. Downstream services (e.g. example-ledger) consume this
     // event via Sentin8:Bus SSE on the system stream family `sys` and run
     // their env-init reaction asynchronously. The payload carries the target
     // env_id so the consumer knows which tenant to seed. sentin8-sys does
@@ -4448,7 +4448,7 @@ pub async fn get_tenant_snapshot(
     // Scoped discovery gate: only envs where the caller's own service is
     // tenant-existence oracle for foreign verticals). The services table
     // stores the SHORT leaf name (`ledger`, `fdx`) - strip the caller's
-    // colon identity (`bank8:ledger` → `ledger`); a full-identity match
+    // colon identity (`example:ledger` → `ledger`); a full-identity match
     // never hits and every snapshot 404s.
     // The caller's OWN token env answers unconditionally: a service may
     // always read its own env's snapshot (the vertical org-membership
@@ -4523,8 +4523,8 @@ pub async fn get_tenant_snapshot(
     // The stored name form is ENABLER-DEPENDENT and the platform stays
     // agnostic about it: vertical enablement rows are written by tenant
     // operators/registries in any of three spellings - the short leaf
-    // (`ledger`), the dash subdomain form (`openfin8-ca`), or the full
-    // colon identity (`openfin8:ca`) - all naming the same service. The
+    // (`ledger`), the dash subdomain form (`example-ca`), or the full
+    // colon identity (`example:ca`) - all naming the same service. The
     // gate accepts whichever the (org env) row carries: a vertical
     // whose service_type leaf collides with a DIFFERENT vertical's
     // enablement row is not a realistic hazard (the rows are per-org and

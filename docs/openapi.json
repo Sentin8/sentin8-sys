@@ -4609,7 +4609,7 @@
           },
           "subdomain": {
             "type": "string",
-            "description": "The registry subdomain - the proxy service name a console uses to\nreach this service (`bank8-ledger`, `ai`). Composing apps derive\nnothing; the registry is the source of truth."
+            "description": "The registry subdomain - the proxy service name a console uses to\nreach this service (`example-ledger`, `ai`). Composing apps derive\nnothing; the registry is the source of truth."
           }
         }
       },

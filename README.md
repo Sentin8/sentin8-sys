@@ -23,8 +23,8 @@ path) plus a best-effort MemBus invalidation notification post-commit.
   facts every service needs at request time (tenant resolution, branding,
   feature gating). They live in `sys.*` tables owned by exactly one service;
   everything else reads them through APIs, membus state, or bus events.
-- **Zero compile-time vertical knowledge.** Sys knows nothing about bank8,
-  hotel8, or any other vertical. Verticals register their admin scopes,
+- **Zero compile-time vertical knowledge.** Sys knows nothing about example,
+  example, or any other vertical. Verticals register their admin scopes,
   services, error codes, and app-store listings at runtime
   (`vertical enroll`); sys only persists and serves them.
 - **Authorization is data, not code.** Shield policy sets, ReBAC relation
