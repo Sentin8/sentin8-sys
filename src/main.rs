@@ -27,10 +27,7 @@ mod openapi;
 // name crate::openapi - embedded test harnesses have no openapi module;
 // see registration.rs and the mirrored static in lib.rs).
 #[cfg_attr(test, allow(dead_code))]
-static OPENAPI_DUMP: fn() -> serde_json::Value = || {
-    use utoipa::OpenApi as _;
-    serde_json::to_value(openapi::SysOpenApi::openapi()).unwrap_or(serde_json::Value::Null)
-};
+static OPENAPI_DUMP: fn() -> serde_json::Value = openapi::registration_spec;
 
 #[allow(dead_code)]
 mod policy;

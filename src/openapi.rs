@@ -12,6 +12,62 @@ use utoipa::OpenApi;
 
 use crate::handlers;
 
+/// Build the registered OpenAPI document with explicit Command operation declarations.
+pub fn registration_spec() -> serde_json::Value {
+    let mut spec = serde_json::to_value(SysOpenApi::openapi()).unwrap_or_default();
+    for (path, method, id, scope, target, resource_identity, preflight, read_back, dependencies) in [
+        (
+            "/v1/o",
+            "post",
+            "sentin8:sys:organization:create",
+            "sentin8:sys:org:admin",
+            "deployment",
+            "organization",
+            "command.organization.preflight",
+            "command.organization.readback",
+            vec![],
+        ),
+        (
+            "/v1/e",
+            "post",
+            "sentin8:sys:environment:create",
+            "sentin8:sys:env:admin",
+            "environment",
+            "environment",
+            "command.environment.preflight",
+            "command.environment.readback",
+            vec!["sentin8:sys:organization:create"],
+        ),
+    ] {
+        if let Some(operation) =
+            spec.pointer_mut(&format!("/paths/{}/{}", path.replace('/', "~1"), method))
+        {
+            operation["x-sentin8-environment-operation"] = serde_json::json!({
+                "version": 1,
+                "id": id,
+                "scope": scope,
+                "exposure": "configuration_plannable",
+                "target_scopes": [target],
+                "ai_draft_visible": false,
+                "planning": {
+                    "request_schema": {"type": "object"},
+                    "result_schema": {"type": "object"},
+                    "resource_identity": resource_identity,
+                    "dependencies": dependencies,
+                    "risk": "tenant_lifecycle",
+                    "approval": "required",
+                    "preflight": preflight,
+                    "read_back": read_back,
+                    "concurrency": "unique_slug",
+                    "replay": "idempotency_key",
+                    "verification": "read_back"
+                }
+            });
+        }
+    }
+    spec
+}
+
 /// OpenAPI spec for the sys service.
 #[derive(OpenApi)]
 #[openapi(
@@ -34,6 +90,13 @@ use crate::handlers;
         handlers::health,
         handlers::readiness,
         handlers::list_vertical_services,
+        handlers::list_environment_operations,
+        handlers::list_environment_operation_contracts,
+        handlers::list_environment_registered_services,
+        handlers::preflight_command_organization,
+        handlers::preflight_command_environment,
+        handlers::read_back_command_organization,
+        handlers::read_back_command_environment,
         handlers::get_scope_catalog,
         handlers::create_org,
         handlers::list_orgs,
@@ -117,3 +180,21 @@ use crate::handlers;
     ),
 )]
 pub struct SysOpenApi;
+
+#[cfg(test)]
+mod tests {
+    use super::registration_spec;
+
+    #[test]
+    fn command_lifecycle_operations_are_explicitly_registered() {
+        let spec = registration_spec();
+        assert_eq!(
+            spec["paths"]["/v1/o"]["post"]["x-sentin8-environment-operation"]["id"],
+            "sentin8:sys:organization:create"
+        );
+        assert_eq!(
+            spec["paths"]["/v1/e"]["post"]["x-sentin8-environment-operation"]["id"],
+            "sentin8:sys:environment:create"
+        );
+    }
+}

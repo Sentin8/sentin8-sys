@@ -174,10 +174,6 @@ const ENV_A: &str = "11111111-1111-1111-1111-111111111111";
 async fn spawn_app() -> Option<(Router, TestIssuer)> {
     install_provider();
     let issuer = TestIssuer::start().await;
-    let auth_client = AuthClient::new(ClientOptions {
-        base_url: issuer.base_url.clone(),
-        ..Default::default()
-    });
 
     // The service's own NOBYPASSRLS role - REQUIRED for schema resolution
     // under DBX: the sys role's search_path (`sys, auth, public`) resolves
@@ -196,6 +192,15 @@ async fn spawn_app() -> Option<(Router, TestIssuer)> {
         }
     };
 
+    let app = app_with_pool(&issuer, pool);
+    Some((app, issuer))
+}
+
+fn app_with_pool(issuer: &TestIssuer, pool: sqlx::PgPool) -> Router {
+    let auth_client = AuthClient::new(ClientOptions {
+        base_url: issuer.base_url.clone(),
+        ..Default::default()
+    });
     let config = sentin8_sys_server::config::SysConfig {
         port: 0,
         auth_client,
@@ -216,8 +221,7 @@ async fn spawn_app() -> Option<(Router, TestIssuer)> {
         ),
         admin: sentin8::shield::admin::SharedAdminState::test("sentin8:sys", pool),
     };
-    let app = routes(axum::Router::new()).with_state(state);
-    Some((app, issuer))
+    routes(axum::Router::new()).with_state(state)
 }
 
 async fn body_string(resp: axum::response::Response) -> String {
@@ -225,6 +229,23 @@ async fn body_string(resp: axum::response::Response) -> String {
         .await
         .unwrap();
     String::from_utf8_lossy(&bytes).to_string()
+}
+
+#[tokio::test]
+async fn operation_discovery_rejects_a_bearer_for_a_different_environment() {
+    install_provider();
+    let issuer = TestIssuer::start().await;
+    let pool = sqlx::PgPool::connect_lazy("postgres://test@127.0.0.1:1/test").unwrap();
+    let target = Uuid::from_u128(42);
+    let token = issuer.token(&Uuid::new_v4().to_string(), ENV_A, "sentin8:sys:read", 60);
+    let request = Request::builder()
+        .uri(format!("/v1/environment-operations?env_id={target}"))
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app_with_pool(&issuer, pool).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_string(response).await, "target environment mismatch");
 }
 
 // ── TEST-SYS-2: oneshot handler tests - scope negation ──────────────────

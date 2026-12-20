@@ -98,6 +98,34 @@ pub fn routes(
             "/v1/verticals/services",
             get(handlers::list_vertical_services),
         )
+        .route(
+            "/v1/environment-operations",
+            get(handlers::list_environment_operations),
+        )
+        .route(
+            "/v1/environment-operation-contracts",
+            get(handlers::list_environment_operation_contracts),
+        )
+        .route(
+            "/v1/environment-registered-services",
+            get(handlers::list_environment_registered_services),
+        )
+        .route(
+            "/v1/command/preflight/organization",
+            post(handlers::preflight_command_organization),
+        )
+        .route(
+            "/v1/command/preflight/environment",
+            post(handlers::preflight_command_environment),
+        )
+        .route(
+            "/v1/command/read-back/organization",
+            get(handlers::read_back_command_organization),
+        )
+        .route(
+            "/v1/command/read-back/environment",
+            get(handlers::read_back_command_environment),
+        )
         // ── Organization API (Stories) ────────────────
         .route("/v1/o", post(handlers::create_org).get(handlers::list_orgs))
         .route(

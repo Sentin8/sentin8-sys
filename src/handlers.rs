@@ -2107,6 +2107,514 @@ pub struct SetServiceRequest {
     pub config: serde_json::Value,
 }
 
+#[derive(Deserialize)]
+/// Query for a single explicitly selected environment.
+pub struct EnvironmentOperationsQuery {
+    /// Environment UUID to discover.
+    pub env_id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+/// Registered operation and its known environment enablement.
+pub struct EnvironmentOperationSummary {
+    /// Vertical owning the action registration.
+    pub vertical: String,
+    /// Opaque action name in that vertical's registry.
+    pub action: String,
+    /// Qualified owner-declared operation ID, absent for legacy aliases.
+    pub operation_id: Option<String>,
+    /// Fully qualified owner service key.
+    pub service: String,
+    /// Owner-declared discovery, invocation, or planning eligibility.
+    pub exposure: String,
+    /// Whether the owner marked this contract visible to AI drafting.
+    pub ai_draft_visible: bool,
+    /// Explicit enablement, or null when there is no matching state.
+    pub enabled: Option<bool>,
+    /// Owner authorization is not evaluated during discovery.
+    pub authorization: &'static str,
+}
+
+/// Discover operation summaries without dispatching an owner request.
+#[derive(Serialize, ToSchema)]
+pub struct EnvironmentOperationCatalog {
+    /// Organization UUID resolved from the requested environment.
+    pub org_id: Uuid,
+    /// Environment UUID bound to the caller and catalog.
+    pub env_id: Uuid,
+    /// Registered actions visible to the caller.
+    pub operations: Vec<EnvironmentOperationSummary>,
+}
+
+/// Discover operation summaries without dispatching an owner request.
+#[utoipa::path(
+    get,
+    path = "/v1/environment-operations",
+    operation_id = "environment.operations.list",
+    params(("env_id" = Uuid, Query, description = "Explicit target environment")),
+    responses(
+        (status = 200, description = "Target-bound operation catalog", body = EnvironmentOperationCatalog),
+        (status = 403, description = "Target or catalog access denied"),
+    ),
+    security(("sentin8:sys:read" = [])),
+    tag = "sys",
+)]
+pub async fn list_environment_operations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<EnvironmentOperationsQuery>,
+) -> Result<Json<EnvironmentOperationCatalog>, (StatusCode, String)> {
+    let caller = auth::verify_token(&state.config, &headers).await?;
+    let env_id = params.env_id;
+    let bearer_env = caller
+        .claims
+        .env_id
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value).ok());
+    if env_id.is_nil() || bearer_env != Some(env_id) {
+        return Err((StatusCode::FORBIDDEN, "target environment mismatch".into()));
+    }
+    crate::policy::require_policy(
+        &state.policy,
+        &caller,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:read"),
+    )
+    .await?;
+    let org_id = resolve_org_id(&state.pool, env_id).await?;
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, env_id).await;
+    let rows = sqlx::query(
+        r#"WITH operations AS (
+             SELECT vertical, action, service_type, scope, NULL::text AS operation_id,
+                 'discovery_only' AS exposure, false AS ai_draft_visible
+             FROM sys.service_actions
+             UNION ALL
+             SELECT vertical, openapi_operation_id, service_type, declaration->>'scope',
+                 operation_id, declaration->>'exposure',
+                 declaration->'ai_draft_visible' = 'true'::jsonb
+             FROM sys.environment_operation_contracts
+             WHERE declaration->'target_scopes' ? 'environment'
+            )
+            SELECT operations.*, services.enabled
+            FROM operations
+            JOIN sys.vertical_services AS registry ON registry.vertical = operations.vertical
+                                 AND registry.service_type = operations.service_type
+           LEFT JOIN sys.services AS services
+             ON services.org_id = $1 AND services.env_id = $2
+            AND services.service = registry.service_type
+            ORDER BY operations.vertical, operations.service_type, operations.action,
+                  operations.operation_id NULLS FIRST"#,
+    )
+    .bind(org_id)
+    .bind(env_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(err_db)?;
+    tx.commit().await.map_err(err_db)?;
+    Ok(Json(EnvironmentOperationCatalog {
+        org_id,
+        env_id,
+        operations: rows
+            .into_iter()
+            .filter(|row| caller.has_scope(row.get::<&str, _>("scope")))
+            .map(|row| EnvironmentOperationSummary {
+                vertical: row.get("vertical"),
+                action: row.get("action"),
+                operation_id: row.get("operation_id"),
+                service: row.get("service_type"),
+                exposure: row.get("exposure"),
+                ai_draft_visible: row.get("ai_draft_visible"),
+                enabled: row.get("enabled"),
+                authorization: "unknown",
+            })
+            .collect(),
+    }))
+}
+
+#[derive(Serialize, ToSchema)]
+/// Enrolled owner contract visible to a target-bound planner.
+pub struct EnvironmentOperationContract {
+    /// Qualified operation identifier declared by the owner.
+    pub operation_id: String,
+    /// Qualified service owner.
+    pub service_type: String,
+    /// HTTP method for the owner mutation.
+    pub method: String,
+    /// Owner path for the mutation.
+    pub path: String,
+    /// Validated owner declaration, including planning contracts.
+    pub declaration: serde_json::Value,
+}
+
+/// List validated contracts without dispatching them.
+#[utoipa::path(
+    get,
+    path = "/v1/environment-operation-contracts",
+    params(("env_id" = Uuid, Query)),
+    responses((status = 200, body = [EnvironmentOperationContract])),
+    security(("sentin8:sys:read" = [])),
+    tag = "sys"
+)]
+pub async fn list_environment_operation_contracts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<EnvironmentOperationsQuery>,
+) -> Result<Json<Vec<EnvironmentOperationContract>>, (StatusCode, String)> {
+    let caller = auth::verify_token(&state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &caller,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:read"),
+    )
+    .await?;
+    let bearer_env = caller
+        .claims
+        .env_id
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value).ok());
+    if bearer_env != Some(params.env_id) {
+        return Err((StatusCode::FORBIDDEN, "target environment mismatch".into()));
+    }
+    let org_id = resolve_org_id(&state.pool, params.env_id).await?;
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, params.env_id).await;
+    let rows = sqlx::query(
+        r#"SELECT contracts.operation_id, contracts.service_type, contracts.method,
+                  contracts.path, contracts.declaration
+           FROM sys.environment_operation_contracts contracts
+           LEFT JOIN sys.services services
+             ON services.service = contracts.service_type
+            AND services.org_id = $1 AND services.env_id = $2
+           WHERE (services.enabled = TRUE OR contracts.service_type = 'sentin8:sys')
+             AND (
+               contracts.declaration->'target_scopes' ? 'environment'
+               OR (contracts.declaration->'target_scopes' ? 'deployment' AND $2 = '00000000-0000-0000-0000-000000000002'::uuid)
+             )
+           ORDER BY contracts.operation_id"#,
+    )
+    .bind(org_id)
+    .bind(params.env_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(err_db)?;
+    tx.commit().await.map_err(err_db)?;
+    Ok(Json(
+        rows.into_iter()
+            .filter_map(|row| {
+                let declaration: serde_json::Value = row.get("declaration");
+                let scope = declaration
+                    .get("scope")
+                    .and_then(serde_json::Value::as_str)?;
+                if !caller.has_scope(scope) {
+                    return None;
+                }
+                Some(EnvironmentOperationContract {
+                    operation_id: row.get("operation_id"),
+                    service_type: row.get("service_type"),
+                    method: row.get("method"),
+                    path: row.get("path"),
+                    declaration,
+                })
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Serialize, ToSchema)]
+/// Registered service and optional environment state.
+pub struct EnvironmentRegisteredService {
+    /// Qualified registered service key.
+    pub service_type: String,
+    /// Explicit state when configured, otherwise null for a registered service with no row.
+    pub enabled: Option<bool>,
+    /// Existing service configuration or an empty object for a new state row.
+    pub config: serde_json::Value,
+}
+
+/// List all registered services with explicit optional environment state.
+#[utoipa::path(
+    get,
+    path = "/v1/environment-registered-services",
+    params(("env_id" = Uuid, Query)),
+    responses((status = 200, body = [EnvironmentRegisteredService])),
+    security(("sentin8:sys:read" = [])),
+    tag = "sys"
+)]
+pub async fn list_environment_registered_services(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<EnvironmentOperationsQuery>,
+) -> Result<Json<Vec<EnvironmentRegisteredService>>, (StatusCode, String)> {
+    let caller = auth::verify_token(&state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &caller,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:read"),
+    )
+    .await?;
+    let bearer_env = caller
+        .claims
+        .env_id
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value).ok());
+    if bearer_env != Some(params.env_id) {
+        return Err((StatusCode::FORBIDDEN, "target environment mismatch".into()));
+    }
+    let org_id = resolve_org_id(&state.pool, params.env_id).await?;
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, params.env_id).await;
+    let rows = sqlx::query(
+        r#"SELECT registry.service_type, services.enabled, services.config
+           FROM sys.vertical_services registry
+           LEFT JOIN sys.services services
+             ON services.service = registry.service_type
+            AND services.org_id = $1 AND services.env_id = $2
+           ORDER BY registry.service_type"#,
+    )
+    .bind(org_id)
+    .bind(params.env_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(err_db)?;
+    tx.commit().await.map_err(err_db)?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| EnvironmentRegisteredService {
+                service_type: row.get("service_type"),
+                enabled: row.get("enabled"),
+                config: row
+                    .try_get("config")
+                    .unwrap_or_else(|_| serde_json::json!({})),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize, ToSchema)]
+/// Command-side owner preflight envelope.
+pub struct CommandLifecyclePreflightRequest {
+    /// Operation identifier for audit binding.
+    pub operation_id: String,
+    /// Proposed owner request.
+    pub proposal: serde_json::Value,
+}
+
+#[derive(Deserialize, ToSchema)]
+/// Read-back selector for a lifecycle operation.
+pub struct CommandLifecycleReadBackQuery {
+    /// Organization or environment slug for direct selectors.
+    #[serde(default)]
+    pub slug: Option<String>,
+    /// Parent organization slug for environment read-back.
+    #[serde(default)]
+    pub org_slug: Option<String>,
+    /// JSON request emitted by Command's immutable plan.
+    #[serde(default)]
+    pub request: Option<String>,
+}
+
+/// Validate organization creation without mutating it.
+#[utoipa::path(post, operation_id = "command.organization.preflight", path = "/v1/command/preflight/organization", request_body = CommandLifecyclePreflightRequest, responses((status = 200, description = "Validated organization request")), security(("sentin8:sys:org:admin" = [])), tag = "sys")]
+pub async fn preflight_command_organization(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CommandLifecyclePreflightRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let caller = auth::verify_token(&state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &caller,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:org:admin"),
+    )
+    .await?;
+    if body.operation_id != "sentin8:sys:organization:create" {
+        return Err((StatusCode::BAD_REQUEST, "operation_id mismatch".into()));
+    }
+    let slug = body
+        .proposal
+        .get("slug")
+        .and_then(serde_json::Value::as_str)
+        .ok_or((StatusCode::UNPROCESSABLE_ENTITY, "slug is required".into()))?;
+    let display_name = body
+        .proposal
+        .get("display_name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "display_name is required".into(),
+        ))?;
+    if slug.trim().is_empty() || display_name.trim().is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "slug and display_name are required".into(),
+        ));
+    }
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sys.organizations WHERE slug = $1)")
+            .bind(slug)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(err_db)?;
+    tx.commit().await.map_err(err_db)?;
+    if exists {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("organization slug already exists: {slug}"),
+        ));
+    }
+    Ok(Json(
+        serde_json::json!({"request": body.proposal, "before": {"state": "absent"}, "expected_revision": null}),
+    ))
+}
+
+/// Validate environment creation without mutating it.
+#[utoipa::path(post, operation_id = "command.environment.preflight", path = "/v1/command/preflight/environment", request_body = CommandLifecyclePreflightRequest, responses((status = 200, description = "Validated environment request")), security(("sentin8:sys:env:admin" = [])), tag = "sys")]
+pub async fn preflight_command_environment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CommandLifecyclePreflightRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let caller = auth::verify_token(&state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &caller,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:env:admin"),
+    )
+    .await?;
+    if body.operation_id != "sentin8:sys:environment:create" {
+        return Err((StatusCode::BAD_REQUEST, "operation_id mismatch".into()));
+    }
+    let slug = body
+        .proposal
+        .get("slug")
+        .and_then(serde_json::Value::as_str)
+        .ok_or((StatusCode::UNPROCESSABLE_ENTITY, "slug is required".into()))?;
+    let display_name = body
+        .proposal
+        .get("display_name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "display_name is required".into(),
+        ))?;
+    if slug.trim().is_empty()
+        || display_name.trim().is_empty()
+        || body.proposal.get("org_id").is_none()
+    {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "org_id, slug, and display_name are required".into(),
+        ));
+    }
+    Ok(Json(
+        serde_json::json!({"request": body.proposal, "before": {"state": "absent"}, "expected_revision": null}),
+    ))
+}
+
+/// Read back an organization by slug.
+#[utoipa::path(get, operation_id = "command.organization.readback", path = "/v1/command/read-back/organization", params(("slug" = String, Query), ("org_slug" = Option<String>, Query)), responses((status = 200, description = "Organization evidence")), security(("sentin8:sys:read" = [])), tag = "sys")]
+pub async fn read_back_command_organization(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CommandLifecycleReadBackQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let caller = auth::verify_token(&state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &caller,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:read"),
+    )
+    .await?;
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
+    let request: Option<serde_json::Value> = query
+        .request
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok());
+    let slug = query
+        .slug
+        .or_else(|| {
+            request
+                .as_ref()
+                .and_then(|v| v.get("slug"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .ok_or((StatusCode::BAD_REQUEST, "slug is required".into()))?;
+    let row = sqlx::query("SELECT id, slug, display_name FROM sys.organizations WHERE slug = $1")
+        .bind(&slug)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(err_db)?;
+    tx.commit().await.map_err(err_db)?;
+    Ok(Json(match row {
+        Some(row) => {
+            serde_json::json!({"state":"present", "receipt":{"id": row.get::<Uuid, _>("id"), "slug": row.get::<String, _>("slug"), "display_name": row.get::<String, _>("display_name")}})
+        }
+        None => serde_json::json!({"state":"absent"}),
+    }))
+}
+
+/// Read back an environment by organization and environment slug.
+#[utoipa::path(get, operation_id = "command.environment.readback", path = "/v1/command/read-back/environment", params(("slug" = String, Query), ("org_slug" = String, Query)), responses((status = 200, description = "Environment evidence")), security(("sentin8:sys:read" = [])), tag = "sys")]
+pub async fn read_back_command_environment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<CommandLifecycleReadBackQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let caller = auth::verify_token(&state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &caller,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:sys:read"),
+    )
+    .await?;
+    let request: Option<serde_json::Value> = query
+        .request
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok());
+    let org_slug = query
+        .org_slug
+        .or_else(|| {
+            request
+                .as_ref()
+                .and_then(|v| v.get("org_slug"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .ok_or((StatusCode::BAD_REQUEST, "org_slug is required".into()))?;
+    let env_slug = query
+        .slug
+        .or_else(|| {
+            request
+                .as_ref()
+                .and_then(|v| v.get("slug"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .ok_or((StatusCode::BAD_REQUEST, "slug is required".into()))?;
+    let mut tx = state.pool.begin().await.map_err(err_db)?;
+    set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
+    let row = sqlx::query("SELECT e.id, e.org_id, e.slug, e.display_name FROM sys.environments e JOIN sys.organizations o ON o.id = e.org_id WHERE o.slug = $1 AND e.slug = $2")
+        .bind(&org_slug).bind(&env_slug).fetch_optional(&mut *tx).await.map_err(err_db)?;
+    tx.commit().await.map_err(err_db)?;
+    Ok(Json(match row {
+        Some(row) => {
+            serde_json::json!({"state":"present", "receipt":{"id": row.get::<Uuid, _>("id"), "org_id": row.get::<Uuid, _>("org_id"), "slug": row.get::<String, _>("slug"), "display_name": row.get::<String, _>("display_name")}})
+        }
+        None => serde_json::json!({"state":"absent"}),
+    }))
+}
+
 /// `GET /v1/env/{env_id}/services` - list service states.
 #[utoipa::path(
     get,

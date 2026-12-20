@@ -5,6 +5,12 @@
 
 ## 1. Summary
 
+Environment operation discovery lists registered action summaries and explicit
+service enablement for a visible environment. Each response identifies the
+resolved organization and environment. Owners still authorize invocation.
+The Sys registry stores explicit owner operation contracts from enrollment and exposes an authenticated, target-bound read endpoint for Sentin8:Command.
+Discovery distinguishes their declared eligibility from legacy action aliases.
+
 Sentin8:Sys is the platform control plane: it owns organizations,
 environments, app instances and their bindings, service enablement,
 memberships and invitations, tenant branding, the hostname → app-instance

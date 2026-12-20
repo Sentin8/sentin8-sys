@@ -98,6 +98,18 @@ CREATE TABLE IF NOT EXISTS sys.app_instances (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS sys.environment_operation_contracts (
+    vertical TEXT NOT NULL,
+    service_type TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    openapi_operation_id TEXT NOT NULL,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    declaration JSONB NOT NULL CHECK (jsonb_typeof(declaration) = 'object'),
+    PRIMARY KEY (vertical, service_type, operation_id)
+);
+GRANT SELECT ON sys.environment_operation_contracts TO sentin8_sys_service;
+
 -- Service enablement table
 CREATE TABLE IF NOT EXISTS sys.services (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),

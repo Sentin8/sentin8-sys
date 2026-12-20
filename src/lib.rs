@@ -24,10 +24,7 @@ pub mod openapi;
 // lib crate compiles registration::print too (test harnesses embedding
 // via #[path] never invoke it, so the pointer is referenced, not run).
 #[cfg_attr(test, allow(dead_code))]
-static OPENAPI_DUMP: fn() -> serde_json::Value = || {
-    use utoipa::OpenApi as _;
-    serde_json::to_value(openapi::SysOpenApi::openapi()).unwrap_or(serde_json::Value::Null)
-};
+static OPENAPI_DUMP: fn() -> serde_json::Value = openapi::registration_spec;
 
 /// Shield (Sentin8:Policy) integration - shared bridge re-exports.
 pub mod policy;

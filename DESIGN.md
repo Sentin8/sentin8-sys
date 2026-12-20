@@ -137,6 +137,12 @@ sequenceDiagram
 
 ## 3. Data Model
 
+`sys.environment_operation_contracts` stores one validated declaration per
+enrolled owner and operation. This deployment registry has no tenant business
+data and is separate from `sys.service_actions`. Enrollment atomically
+replaces only the declaring owner's set. A contract is not an authorization
+grant or an assertion that a particular environment supports an operation.
+
 ```mermaid
 erDiagram
     ORGANIZATIONS ||--o{ ENVIRONMENTS : "org_id"
@@ -346,6 +352,42 @@ stateDiagram-v2
 ```
 
 ## 4. API Surface
+
+### Environment operation contracts
+
+`GET /v1/environment-operation-contracts?env_id={uuid}` returns only enabled,
+caller-scoped owner declarations for Command planning. Enrollment-resolved
+preflight and read-back paths are included. The endpoint is read-only and does
+not authorize or dispatch an owner operation.
+
+### Environment operation discovery
+
+```mermaid
+sequenceDiagram
+  participant C as CLI
+  participant S as Sentin8:Sys
+  participant R as Sys registry
+  C->>S: GET /v1/environment-operations / bearer and env_id
+  alt Target or read permission denied
+    S-->>C: Reject without catalog data
+  else Target visible
+    S->>R: Read registrations and scoped service enablement
+    S-->>C: Resolved org_id and env_id with scoped operations
+  end
+```
+
+`GET /v1/environment-operations?env_id={uuid}` resolves the organization
+from the exact environment, requires a matching bearer environment claim and
+`sentin8:sys:read`, and reads registry and service state without changing either. Return
+only actions whose declared scope passes the caller's coarse scope filter.
+Action names are opaque enrollment keys, returned separately from their
+vertical and qualified service. Missing enablement is unknown.
+Owner-declared operations appear with their qualified `operation_id`,
+declared `exposure`, and `ai_draft_visible` flag when their contract admits
+environment targets. Legacy aliases have no operation ID and are discovery
+only. The catalog omits dispatch paths and contract schema bodies.
+Discovery does not evaluate owner authorization
+or expose registered routes as executable plans.
 
 | Family | Endpoints | Gate actions |
 |---|---|---|
