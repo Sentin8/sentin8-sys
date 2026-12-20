@@ -192,7 +192,9 @@ async fn push_one(
     });
     let resp = client
         .post(format!("{}/v1/send", post_url.trim_end_matches('/')))
-        .header("X-Sentin8-Env-Id", row.env_id.to_string())
+        // The platform tenancy contract: post resolves the tenant from the
+        // request, not from the platform-plane Host mapping.
+        .header("x-sentin8-target-env-id", row.env_id.to_string())
         .json(&payload)
         .send()
         .await;
