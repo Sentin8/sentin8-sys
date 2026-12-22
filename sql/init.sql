@@ -228,6 +228,15 @@ CREATE TABLE IF NOT EXISTS sys.branding (
     )
 );
 
+-- font_url on an already-created branding table (greenfield: init.sql is
+-- edited in place and re-applied; the tracker re-runs an edited body).
+-- Added to the CREATE TABLE in the brand-typeface change without this
+-- additive line, so existing databases kept the table WITHOUT the column
+-- and every branding read errored ("column font_url does not exist") -
+-- swallowed by auth's unwrap_or_default, which served empty branding.
+ALTER TABLE sys.branding
+    ADD COLUMN IF NOT EXISTS font_url TEXT;
+
 -- App-scope lookups (GET /v1/branding?client_id= resolves one app row).
 CREATE INDEX IF NOT EXISTS idx_branding_app
     ON sys.branding (env_id, app_id) WHERE scope = 'app';
