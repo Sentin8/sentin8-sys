@@ -84,6 +84,14 @@ CREATE TABLE IF NOT EXISTS sys.app_instances (
     -- Auth domain selected at install time (hostname of the env's Auth server).
     -- When NULL, the BFF falls back to the env-scoped Auth domain.
     auth_domain     TEXT,
+    -- The native app's deep-link scheme, when this instance fronts a native
+    -- client (the app's Android/iOS application id, e.g. `dev.example.app`).
+    -- Declared by the app on its store listing and copied here at install;
+    -- the BFF's native handoff redirect names THIS instance's scheme
+    -- (`{scheme}:/oauth2redirect?handoff=<code>`). Empty when the instance
+    -- serves no native client. One scheme per instance, because one BFF
+    -- process fronts many instances whose schemes differ.
+    native_app_scheme TEXT NOT NULL DEFAULT '',
     -- Whether public sign-up is allowed for this app instance.
     allow_signup    BOOLEAN NOT NULL DEFAULT true,
     -- membership (fail-closed; ID-based name per architecture-principles
@@ -97,6 +105,11 @@ CREATE TABLE IF NOT EXISTS sys.app_instances (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- native_app_scheme on an already-created table (greenfield: init.sql is
+-- edited in place and re-applied; the tracker re-runs an edited body).
+ALTER TABLE sys.app_instances
+    ADD COLUMN IF NOT EXISTS native_app_scheme TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS sys.environment_operation_contracts (
     vertical TEXT NOT NULL,
