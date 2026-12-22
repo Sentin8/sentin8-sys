@@ -224,14 +224,23 @@ async fn set_rls_context(conn: &mut sqlx::PgConnection, env_id: Uuid) {
 /// The inbox-first rule (sys design ) requires the event row to be
 /// written in the SAME transaction as the domain change - an event written
 /// on a separate autocommit connection after the domain transaction commits
-/// is silently lost if the process dies between the two statements. The
-/// caller must have set the tenant context on this same connection.
+/// is silently lost if the process dies between the two statements.
+///
+/// The tenant context is set HERE to `env_id` (the row's own env): the
+/// outbox INSERT policy requires `env_id = sentin8_current_env_id()`, and
+/// `audit_tx` deliberately leaves the context at SYSTEM_ENV_ID (its
+/// last statement), so a caller emitting for a non-system env that did not
+/// re-set the context itself failed the RLS check - aborting the whole
+/// transaction, which `COMMIT` then silently rolled back while the handler
+/// returned 200 (the env-scope branding save, and seven other handlers).
+/// Setting it in the helper means every caller is correct by construction.
 async fn emit_sentin8_sys_event_tx(
     conn: &mut sqlx::PgConnection,
     env_id: Uuid,
     event_type: &str,
     payload: serde_json::Value,
 ) {
+    set_rls_context(conn, env_id).await;
     if let Err(e) =
         sentin8::bus::outbox::insert_outbox_row(&mut *conn, env_id, "sys", event_type, &payload)
             .await
@@ -4127,19 +4136,19 @@ pub async fn get_org_branding(
     )
     .await?;
     authorize_org(&a, org_id, &state.pool).await?;
-    let row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, font_url, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
-           FROM branding WHERE org_id = $1 AND env_id IS NULL AND scope = 'org'"#,
+    // Read under the platform context, not the bare pool: the select policy
+    // on `sys.branding` requires `sentin8_context_initialized()`, so a bare
+    // pool read always sees zero rows (the row exists but RLS filters it).
+    let row = read_branding_scope(
+        &state.pool,
+        sentin8::config::SYSTEM_ENV_ID,
+        org_id,
+        None,
+        None,
+        "org",
     )
-    .bind(org_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(err_db)?;
-    Ok(Json(
-        row.as_ref()
-            .map(row_to_branding)
-            .unwrap_or(BrandingResponse::default()),
-    ))
+    .await?;
+    Ok(Json(row.as_ref().map(row_to_branding).unwrap_or_default()))
 }
 
 /// `PUT /v1/org/{org_id}/branding` - set org-level branding.
@@ -4260,17 +4269,11 @@ pub async fn get_env_branding(
     .await?;
     let org_id = resolve_org_id(&state.pool, env_id).await?;
     authorize_org(&a, org_id, &state.pool).await?;
-    let row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, font_url, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
-           FROM branding WHERE org_id = $1 AND env_id = $2 AND scope = 'env'"#,
-    )
-    .bind(org_id).bind(env_id)
-    .fetch_optional(&state.pool).await.map_err(err_db)?;
-    Ok(Json(
-        row.as_ref()
-            .map(row_to_branding)
-            .unwrap_or(BrandingResponse::default()),
-    ))
+    // Same context requirement as `get_org_branding`: the select policy on
+    // `sys.branding` requires `sentin8_context_initialized()`. Use the
+    // target env as the context, as `get_merged_branding` does.
+    let row = read_branding_scope(&state.pool, env_id, org_id, Some(env_id), None, "env").await?;
+    Ok(Json(row.as_ref().map(row_to_branding).unwrap_or_default()))
 }
 
 /// `PUT /v1/env/{env_id}/branding` - set env-level branding.

@@ -908,6 +908,123 @@ async fn set_service_writes_event_in_same_transaction() {
         .await;
 }
 
+/// Regression: the env-scope branding save must PERSIST.
+///
+/// `audit_tx` ends by setting the RLS context to SYSTEM_ENV_ID (its last
+/// statement). `set_env_branding` then emitted the outbox row for the
+/// TARGET env without re-setting the context, so the outbox INSERT failed
+/// `env_id = sentin8_current_env_id()` - aborting the transaction, which
+/// `COMMIT` silently rolled back while the handler returned 200. Every
+/// env-scope theme save therefore looked saved and changed nothing.
+///
+/// Drives the real handler against the real table: a platform-admin token
+/// (so `authorize_org` passes) with `theme_mode: light`, then reads the
+/// row back. Without the fix the row is absent and the assertion fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn env_branding_write_persists_a_theme_change() {
+    let Some((app, issuer)) = spawn_app().await else {
+        return;
+    };
+
+    let org_id = Uuid::new_v4();
+    let env_id = Uuid::new_v4();
+    let pool = spawn_pool().await;
+
+    sqlx::query(
+        r#"INSERT INTO organizations (id, slug, display_name, domain)
+           VALUES ($1, $2, $3, $4) ON CONFLICT (slug) DO NOTHING"#,
+    )
+    .bind(org_id)
+    .bind(format!("brand-{org_id}"))
+    .bind("Branding Tx Org")
+    .bind(format!("{org_id}.test"))
+    .execute(&pool)
+    .await
+    .expect("seed org");
+    sqlx::query(
+        r#"INSERT INTO environments (id, org_id, slug, display_name)
+           VALUES ($1, $2, 'prod', 'Prod') ON CONFLICT (org_id, slug) DO NOTHING"#,
+    )
+    .bind(env_id)
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed env");
+
+    // The caller is a platform admin (sentin8:sys:admin), so authorize_org
+    // passes without a per-org membership row. The token's own env is
+    // SYSTEM (deliberately different from env_id - that is the condition
+    // under which audit_tx's context swap breaks the emit).
+    let admin_tok = issuer.token(
+        &format!("admin-{}", uuid::Uuid::new_v4()),
+        &sentin8::config::SYSTEM_ENV_ID.to_string(),
+        "sentin8:sys:env:admin sentin8:sys:admin",
+        300,
+    );
+    let body = serde_json::json!({
+        "theme_mode": "light",
+        "primary_color": "#D4A63A",
+        "sign_in_text": "Sign in to the branding test."
+    });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/v1/env/{env_id}/branding"))
+                .header("authorization", format!("Bearer {admin_tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let resp_body = body_string(resp).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "set_env_branding must succeed: {resp_body}"
+    );
+
+    // The row must be in the table, not merely echoed in the 200 body.
+    let stored: Option<(String, String)> = sqlx::query_as(
+        "SELECT theme_mode, coalesce(sign_in_text, '') FROM sys.branding \
+          WHERE org_id = $1 AND env_id = $2 AND scope = 'env'",
+    )
+    .bind(org_id)
+    .bind(env_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("read branding row");
+    assert_eq!(
+        stored,
+        Some((
+            "light".to_string(),
+            "Sign in to the branding test.".to_string()
+        )),
+        "the env branding write must persist (audit_tx must not strand the emit \
+         in the SYSTEM context)"
+    );
+
+    let _ = sqlx::query("DELETE FROM sys.outbox WHERE payload->>'env_id' = $1")
+        .bind(env_id.to_string())
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM sys.branding WHERE org_id = $1")
+        .bind(org_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM sys.environments WHERE id = $1")
+        .bind(env_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM sys.organizations WHERE id = $1")
+        .bind(org_id)
+        .execute(&pool)
+        .await;
+}
+
 #[tokio::test]
 async fn org_update_finds_the_org_under_row_security() {
     // Regression: `organizations` is FORCE-RLS'd and its SELECT policy shows
@@ -1330,6 +1447,115 @@ async fn org_access_provisioning_creates_groups_and_nesting() {
 /// Fixture pool: the platform superuser DSN (DDL/fixture role - service
 /// roles are NOBYPASSRLS and would reject seeding without tenant context).
 /// FIX-SYS-3 - reverse-order cleanup of the artifacts
+/// Regression: the org- and env-scope branding GETs must see their row.
+///
+/// The select policy on `sys.branding` requires
+/// `sentin8_context_initialized()`. `get_org_branding` and
+/// `get_env_branding` read the bare pool, which carries no context, so RLS
+/// filtered every row and both handlers always returned an all-null body
+/// while the row sat in the table - the admin UI therefore showed a blank
+/// brand on load and the next save started from that blank. They now read
+/// through `read_branding_scope`, which opens a context-bearing tx.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn org_and_env_branding_reads_see_their_row_under_row_security() {
+    let Some((app, issuer)) = spawn_app().await else {
+        return;
+    };
+
+    let org_id = Uuid::new_v4();
+    let env_id = Uuid::new_v4();
+    let pool = spawn_pool().await;
+
+    sqlx::query(
+        r#"INSERT INTO organizations (id, slug, display_name, domain)
+           VALUES ($1, $2, $3, $4) ON CONFLICT (slug) DO NOTHING"#,
+    )
+    .bind(org_id)
+    .bind(format!("brand-read-{org_id}"))
+    .bind("Branding Read Org")
+    .bind(format!("{org_id}.test"))
+    .execute(&pool)
+    .await
+    .expect("seed org");
+    sqlx::query(
+        r#"INSERT INTO environments (id, org_id, slug, display_name)
+           VALUES ($1, $2, 'prod', 'Prod') ON CONFLICT (org_id, slug) DO NOTHING"#,
+    )
+    .bind(env_id)
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed env");
+    sqlx::query(
+        r#"INSERT INTO branding (org_id, env_id, app_id, scope, primary_color, theme_mode, sign_in_text)
+           VALUES ($1, NULL, NULL, 'org', '#D4A63A', 'light', 'Org read test.')
+                  , ($1, $2, NULL, 'env', '#D4A63A', 'light', 'Env read test.')"#,
+    )
+    .bind(org_id)
+    .bind(env_id)
+    .execute(&pool)
+    .await
+    .expect("seed branding rows");
+
+    let admin_tok = issuer.token(
+        &format!("admin-{}", uuid::Uuid::new_v4()),
+        &sentin8::config::SYSTEM_ENV_ID.to_string(),
+        "sentin8:sys:env:admin sentin8:sys:admin",
+        300,
+    );
+
+    let org_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/org/{org_id}/branding"))
+                .header("authorization", format!("Bearer {admin_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(org_resp.status(), StatusCode::OK);
+    let org_body = body_string(org_resp).await;
+    assert!(
+        org_body.contains("\"theme_mode\":\"light\"") && org_body.contains("Org read test."),
+        "get_org_branding must return the stored row, not an empty body: {org_body}"
+    );
+
+    let env_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/env/{env_id}/branding"))
+                .header("authorization", format!("Bearer {admin_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(env_resp.status(), StatusCode::OK);
+    let env_body = body_string(env_resp).await;
+    assert!(
+        env_body.contains("\"theme_mode\":\"light\"") && env_body.contains("Env read test."),
+        "get_env_branding must return the stored row, not an empty body: {env_body}"
+    );
+
+    let _ = sqlx::query("DELETE FROM sys.branding WHERE org_id = $1")
+        .bind(org_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM sys.environments WHERE id = $1")
+        .bind(env_id)
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM sys.organizations WHERE id = $1")
+        .bind(org_id)
+        .execute(&pool)
+        .await;
+}
+
 /// `provision_org_access_tx` creates for one org (design §12 rule 8):
 /// memberships → group-role assignments → groups → role nesting → roles →
 /// seeded user. Roles/nesting are SHARED per-env rows (sentin8:org:owner/admin/viewer

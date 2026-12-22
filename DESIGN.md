@@ -307,7 +307,22 @@ flowchart LR
   the app row. Sentin8:Auth's `GET /v1/branding?client_id=…` performs the
   same org → env → app merge over its declared `sys.branding` SELECT
   grant, so the hosted sign-in surface needs exactly one round trip and
-  no sys call on the request path.
+  no sys call on the request path. Every scope read - the single-scope
+  `GET /v1/org/{org_id}/branding`, `GET /v1/env/{env_id}/branding`,
+  `GET /v1/env/{env_id}/applications/{app_id}/branding` and the merged
+  preview - runs inside a context-bearing transaction
+  (`read_branding_scope`): the `sys_branding_select` policy requires
+  `sentin8_context_initialized()`, so a bare-pool read is filtered to zero
+  rows and returns an all-null body for a row that exists.
+- **Write path context**: the outbox INSERT takes `env_id` from the
+  connection's tenant context (`env_id = sentin8_current_env_id()`), and
+  `audit_tx` ends with the context at `SYSTEM_ENV_ID`. `set_env_branding`
+  therefore re-set the context to the target env before its emit; the
+  same rule now lives in `emit_sentin8_sys_event_tx`, which sets the
+  context to the event's env on entry, so every handler that emits for a
+  non-system env is correct by construction (a mismatch aborted the
+  transaction, whose `COMMIT` rolled back silently while the handler
+  returned 200).
 - **Emitted events**: `sentin8:sys:branding:org:updated` /
   `:env:updated` / `:app:updated`. Consumers (Auth's TTL cache, App's
   runtime context) refresh from the signal; a missed signal degrades to the
