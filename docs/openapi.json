@@ -3447,7 +3447,8 @@
         "description": "The `GET /v1/resolve/hostname` payload (one hostname mapping).",
         "required": [
           "hostname",
-          "service"
+          "service",
+          "exposure"
         ],
         "properties": {
           "app_id": {
@@ -3463,6 +3464,10 @@
               "null"
             ],
             "description": "The env id (absent for platform-internal hosts)."
+          },
+          "exposure": {
+            "type": "string",
+            "description": "Certificate exposure the fleet declared for this hostname\n(CERTENV-2): `external` when a public CA must serve it, `internal`\notherwise. The TLS resolver reads it to decide whether a cached\nplatform-CA leaf may answer the hostname."
           },
           "hostname": {
             "type": "string",

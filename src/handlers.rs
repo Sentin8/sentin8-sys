@@ -43,6 +43,12 @@ pub struct AppState {
     /// the authorization record for certificate-only platform-workload
     /// calls (scopes + vertical + enabled, auth DESIGN §4.3f).
     pub workload_registry: sentin8::auth::workload_registry::WorkloadMap,
+    /// The certificate exposure map (TLS-EXPOSURE-1, CERTENV-2): the
+    /// enroll / app-install declared `tls:exposure` hash, boot-loaded into
+    /// memory. `GET /v1/resolve/hostname` answers the hostname's class from
+    /// this snapshot so the TLS resolver can gate a cached platform-CA leaf
+    /// without a second lookup. Absent = internal (fail-safe).
+    pub exposure: sentin8::auth::workload_registry::ExposureMap,
     /// Shared Sentin8:Policy admin surface.
     /// The admin.
     pub admin: sentin8::shield::admin::SharedAdminState,
@@ -5191,11 +5197,12 @@ pub async fn resolve_hostname(
         )
         .await;
         return Ok(Json(HostnameResolveResponse {
-            hostname: host,
+            hostname: host.clone(),
             service: "sentin8:web".to_string(),
             org_id: r.try_get::<Uuid, _>("org_id").ok().map(|u| u.to_string()),
             env_id: r.try_get::<Uuid, _>("env_id").ok().map(|u| u.to_string()),
             app_id: r.try_get::<Uuid, _>("id").ok().map(|u| u.to_string()),
+            exposure: exposure_for(&state, &host).await,
         }));
     }
 
@@ -5242,11 +5249,12 @@ pub async fn resolve_hostname(
             )
             .await;
             return Ok(Json(HostnameResolveResponse {
-                hostname: host,
+                hostname: host.clone(),
                 service: "sentin8:web".to_string(),
                 org_id: r.try_get::<Uuid, _>("org_id").ok().map(|u| u.to_string()),
                 env_id: r.try_get::<Uuid, _>("env_id").ok().map(|u| u.to_string()),
                 app_id: r.try_get::<Uuid, _>("id").ok().map(|u| u.to_string()),
+                exposure: exposure_for(&state, &host).await,
             }));
         }
     }
@@ -5333,11 +5341,12 @@ pub async fn resolve_hostname(
         )
         .await;
         return Ok(Json(HostnameResolveResponse {
-            hostname: host,
+            hostname: host.clone(),
             service,
             org_id: Some(org_id.to_string()),
             env_id: env_id.map(|u| u.to_string()),
             app_id: None,
+            exposure: exposure_for(&state, &host).await,
         }));
     }
 
@@ -5345,6 +5354,14 @@ pub async fn resolve_hostname(
         StatusCode::NOT_FOUND,
         format!("hostname {host:?} not resolvable"),
     ))
+}
+
+/// The certificate exposure the fleet declared for `host` (CERTENV-2), read
+/// from the boot-loaded `tls:exposure` map (TLS-EXPOSURE-1) - the SAME map
+/// ACME classifies an order with, so the resolver and the issuer agree.
+/// Undeclared ⇒ `internal` (the fail-safe the map itself applies).
+async fn exposure_for(state: &AppState, host: &str) -> String {
+    state.exposure.classify(host).await.as_str().to_string()
 }
 
 /// Key into the subdomain map: the first label of the prefix (the service
@@ -6906,6 +6923,11 @@ pub struct HostnameResolveResponse {
     /// The app instance id (absent for platform/vertical service hosts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
+    /// Certificate exposure the fleet declared for this hostname
+    /// (CERTENV-2): `external` when a public CA must serve it, `internal`
+    /// otherwise. The TLS resolver reads it to decide whether a cached
+    /// platform-CA leaf may answer the hostname.
+    pub exposure: String,
 }
 
 /// The `GET /v1/app-instance/auth-mode` payload (BFF session binding).

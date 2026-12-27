@@ -56,6 +56,22 @@ pub async fn build_state(
         config: Arc::new(config.clone()),
         pool: core.pool.clone(),
         workload_registry,
+        // CERTENV-2: the certificate exposure map, boot-loaded like the
+        // workload registry (same Valkey plane, same fail-open bootstrap:
+        // an empty map classifies everything internal until the TTL refresh
+        // heals it - the fail-safe direction for a public-CA decision).
+        exposure: match sentin8::auth::workload_registry::ExposureMap::boot_load("sentin8:sys")
+            .await
+        {
+            Ok(map) => map,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "sys: exposure map unavailable at boot - hostnames classify internal until refresh"
+                );
+                sentin8::auth::workload_registry::ExposureMap::boot_load_empty("sentin8:sys")
+            }
+        },
         policy: policy_engine.clone(),
         admin: sentin8::shield::admin::SharedAdminState {
             service: "sentin8:sys".to_string(),

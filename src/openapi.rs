@@ -169,6 +169,7 @@ pub fn registration_spec() -> serde_json::Value {
         handlers::BootstrapResponse,
         handlers::InstanceScopesQuery,
         handlers::InstanceAuthModeQuery,
+        handlers::HostnameResolveResponse,
         handlers::AuditEventResponse,
         handlers::AuditQuery,
 

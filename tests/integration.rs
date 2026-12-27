@@ -219,6 +219,7 @@ fn app_with_pool(issuer: &TestIssuer, pool: sqlx::PgPool) -> Router {
         workload_registry: sentin8::auth::workload_registry::WorkloadMap::boot_load_empty(
             "sentin8:sys",
         ),
+        exposure: sentin8::auth::workload_registry::ExposureMap::boot_load_empty("sentin8:sys"),
         admin: sentin8::shield::admin::SharedAdminState::test("sentin8:sys", pool),
     };
     routes(axum::Router::new()).with_state(state)
