@@ -43,7 +43,7 @@ pub struct AppState {
     /// the authorization record for certificate-only platform-workload
     /// calls (scopes + vertical + enabled, auth DESIGN §4.3f).
     pub workload_registry: sentin8::auth::workload_registry::WorkloadMap,
-    /// The certificate exposure map (TLS-EXPOSURE-1, CERTENV-2): the
+    /// The certificate exposure map (acme `DESIGN.md` §4.1b): the
     /// enroll / app-install declared `tls:exposure` hash, boot-loaded into
     /// memory. `GET /v1/resolve/hostname` answers the hostname's class from
     /// this snapshot so the TLS resolver can gate a cached platform-CA leaf
@@ -5356,8 +5356,8 @@ pub async fn resolve_hostname(
     ))
 }
 
-/// The certificate exposure the fleet declared for `host` (CERTENV-2), read
-/// from the boot-loaded `tls:exposure` map (TLS-EXPOSURE-1) - the SAME map
+/// The certificate exposure the fleet declared for `host` (`DESIGN.md`
+/// resolver row), read from the boot-loaded `tls:exposure` map - the SAME map
 /// ACME classifies an order with, so the resolver and the issuer agree.
 /// Undeclared ⇒ `internal` (the fail-safe the map itself applies).
 async fn exposure_for(state: &AppState, host: &str) -> String {
@@ -6924,7 +6924,7 @@ pub struct HostnameResolveResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
     /// Certificate exposure the fleet declared for this hostname
-    /// (CERTENV-2): `external` when a public CA must serve it, `internal`
+    /// (`DESIGN.md` resolver row): `external` when a public CA must serve it, `internal`
     /// otherwise. The TLS resolver reads it to decide whether a cached
     /// platform-CA leaf may answer the hostname.
     pub exposure: String,

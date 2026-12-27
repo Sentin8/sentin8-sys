@@ -3467,7 +3467,7 @@
           },
           "exposure": {
             "type": "string",
-            "description": "Certificate exposure the fleet declared for this hostname\n(CERTENV-2): `external` when a public CA must serve it, `internal`\notherwise. The TLS resolver reads it to decide whether a cached\nplatform-CA leaf may answer the hostname."
+            "description": "Certificate exposure the fleet declared for this hostname\n(`DESIGN.md` resolver row): `external` when a public CA must serve it, `internal`\notherwise. The TLS resolver reads it to decide whether a cached\nplatform-CA leaf may answer the hostname."
           },
           "hostname": {
             "type": "string",

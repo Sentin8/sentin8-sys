@@ -110,7 +110,7 @@ validation via auth's owner API), not by widening RLS.
 - **Resolver**: `GET /v1/resolve/hostname` - hostname → org/env/app
   instance mapping, plus the hostname's declared certificate exposure
   (`internal`/`external`) read from the boot-loaded `tls:exposure` map
-  (CERTENV-2; BFF, Auth, TLS all consume this). Fails closed (404) when
+  (BFF, Auth, TLS all consume this). Fails closed (404) when
   the env slug has no row - never an org-only answer with a missing
   `env_id` (the SDK consumer would pin the SYSTEM env and cache it;
   DESIGN §8).

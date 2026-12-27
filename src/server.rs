@@ -56,7 +56,7 @@ pub async fn build_state(
         config: Arc::new(config.clone()),
         pool: core.pool.clone(),
         workload_registry,
-        // CERTENV-2: the certificate exposure map, boot-loaded like the
+        // The certificate exposure map, boot-loaded like the
         // workload registry (same Valkey plane, same fail-open bootstrap:
         // an empty map classifies everything internal until the TTL refresh
         // heals it - the fail-safe direction for a public-CA decision).
