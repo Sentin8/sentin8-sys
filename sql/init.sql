@@ -448,7 +448,7 @@ GRANT SELECT ON sys.environments, sys.organizations TO sentin8_app_service;
 
 -- (send_invitation/accept_invitation handlers here); auth's admin UI
 -- proxies through sys's invitation API with its M2M token.
--- Sentin8:Func reads the per-env `func` feature gate (FUNC-FG-1): a disabled
+-- Sentin8:Func reads the per-env `func` feature gate a disabled
 -- `services` row closes the WASM engine for that environment.
 GRANT SELECT ON sys.services, sys.environments TO sentin8_func_service;
 -- ── Seed data (system org/env, dash install, dash group) ──
@@ -713,7 +713,7 @@ CREATE POLICY sentin8_policy_sets_delete ON sys.policy_sets FOR DELETE
 -- Every adopting service reads its own rows (PolicyEngine::load). The boot
 -- load runs BEFORE any tenant context exists, so RLS
 -- (`sentin8_context_initialized()`) would hide every row from per-service
--- OAuth roles - the COLD-START-1 class. Services load through the dedicated
+-- OAuth roles - the class. Services load through the dedicated
 -- `sentin8_boot_policy_load(service)` SECURITY DEFINER function below
 GRANT SELECT ON sys.policy_sets TO sentin8_post_service, sentin8_sys_service, sentin8_flow_service, sentin8_bus_service;
 GRANT SELECT, INSERT, UPDATE, DELETE ON sys.policy_sets TO sentin8_sys_service;
@@ -935,7 +935,7 @@ CREATE TRIGGER outbox_notify_trigger
     FOR EACH ROW
     EXECUTE FUNCTION sys.sys_notify_outbox();
 
--- ── Local post_outbox (DBX-POST-3, architecture-principles §6.7) ────────
+-- ── Local post_outbox (architecture-principles §6.7) ────────
 -- Queue for Sentin8:Post notifications (invitation sent/accepted mails).
 -- Producers enqueue here in the SAME transaction as the domain change;
 -- the sys-post pusher drains it to POST post /v1/send (M2M, scope

@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:Sys
 // SPDX-License-Identifier: Apache-2.0
 
-//! `sys-post` pusher task (sys DESIGN §10, DBX-POST-3).
+//! `sys-post` pusher task (sys DESIGN §10).
 //!
 //! Drains `sys.post_outbox` (rows enqueued in the SAME transaction as the
 //! domain change - invitation sent/accepted mails) to Sentin8:Post's

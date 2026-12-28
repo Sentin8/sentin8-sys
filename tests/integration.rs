@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:Sys
 // SPDX-License-Identifier: Apache-2.0
 
-//! Sentin8:Sys tests - TEST-SYS-1/2/3 (per `sentin8-testing-strategy.md`).
+//! Sentin8:Sys tests - (per `sentin8-testing-strategy.md`).
 
 use std::sync::Arc;
 
@@ -249,7 +249,7 @@ async fn operation_discovery_rejects_a_bearer_for_a_different_environment() {
     assert_eq!(body_string(response).await, "target environment mismatch");
 }
 
-// ── TEST-SYS-2: oneshot handler tests - scope negation ──────────────────
+// ── oneshot handler tests - scope negation ──────────────────
 
 #[tokio::test]
 async fn no_scope_rejected_on_all_protected_routes() {
@@ -389,7 +389,7 @@ async fn tenant_resolution_endpoints_reject_wrong_scope() {
     }
 }
 
-/// SEC-SYS-7 - the granular `sentin8:sys:instances:read` scope (the BFF delegator's
+/// - the granular `sentin8:sys:instances:read` scope (the BFF delegator's
 /// DCR scope) must satisfy the BFF-only tenant-resolution endpoints. Without
 /// this, the BFF's instance lookup at `/auth/callback` 403s, sessions are
 /// created unbound, and the D2 fail-closed check rejects every request
@@ -427,7 +427,7 @@ async fn tenant_resolution_endpoints_accept_instances_read_scope() {
     }
 }
 
-// ── TEST-SYS-1: unit tests - branding merge logic ────────────────────────
+// ── unit tests - branding merge logic ────────────────────────
 
 mod unit {
     /// The merge contract from `handlers::merge_branding_layers`: layers
@@ -474,7 +474,7 @@ mod unit {
     }
 }
 
-// ── TEST-SYS-3: DB-backed tests (runtime-skip) ──────────────────────────
+// ── DB-backed tests (runtime-skip) ──────────────────────────
 
 #[tokio::test]
 async fn invitation_acceptance_scopes_to_per_org_group() {
@@ -608,7 +608,7 @@ async fn invitation_acceptance_scopes_to_per_org_group() {
         .await;
 }
 
-/// FIX-SYS-1 - acceptance against an org whose access model was never
+/// - acceptance against an org whose access model was never
 /// provisioned must fail with 409 (not silently 204 without a membership).
 #[tokio::test]
 async fn invitation_acceptance_unprovisioned_org_conflicts() {
@@ -1447,7 +1447,7 @@ async fn org_access_provisioning_creates_groups_and_nesting() {
 
 /// Fixture pool: the platform superuser DSN (DDL/fixture role - service
 /// roles are NOBYPASSRLS and would reject seeding without tenant context).
-/// FIX-SYS-3 - reverse-order cleanup of the artifacts
+/// - reverse-order cleanup of the artifacts
 /// Regression: the org- and env-scope branding GETs must see their row.
 ///
 /// The select policy on `sys.branding` requires

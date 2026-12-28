@@ -3023,7 +3023,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "Keyset cursor (SYS-2, sys DESIGN \u00a710): return rows strictly older\nthan this timestamp. Takes precedence over `offset` - stable under\ninserts between pages (the `(env_id, timestamp DESC)` index serves it)."
+            "description": "Keyset cursor (sys DESIGN \u00a710): return rows strictly older\nthan this timestamp. Takes precedence over `offset` - stable under\ninserts between pages (the `(env_id, timestamp DESC)` index serves it)."
           },
           "env_id": {
             "type": [

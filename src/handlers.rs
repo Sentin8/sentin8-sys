@@ -276,7 +276,7 @@ async fn emit_policy_identity_event_tx(
     }
 }
 
-/// Enqueue a notification on sys's LOCAL `post_outbox` (DBX-POST-3,
+/// Enqueue a notification on sys's LOCAL `post_outbox` (
 /// sys DESIGN §10): the sys-post pusher drains it to Post
 /// `POST /v1/send` (M2M, `sentin8:post:write`). Must run on the SAME
 /// transaction/connection as the domain change (exactly-once coupling);
@@ -3828,7 +3828,7 @@ pub async fn send_invitation(
         None,
     )
     .await;
-    // DBX (SYS-3, sys DESIGN §10): emit sys.invitation.sent + enqueue the
+    // DBX (sys DESIGN §10): emit sys.invitation.sent + enqueue the
     // post-mail notification row in the SAME domain transaction. The
     // post_outbox row carries the ORG's env under the caller's (already
     // set) context - same-context INSERT passes RLS; the sys-post pusher
@@ -3995,7 +3995,7 @@ pub async fn accept_invitation(
         None,
     )
     .await;
-    // DBX (SYS-3, sys DESIGN §10): emit sys.invitation.accepted + enqueue
+    // DBX (sys DESIGN §10): emit sys.invitation.accepted + enqueue
     // the accepted-notification row in the SAME domain transaction. The
     // post_outbox row carries the ORG's env under the caller's (already
     // set) context - same-context INSERT passes RLS; the sys-post pusher
@@ -5779,7 +5779,7 @@ pub struct AuditQuery {
     pub org_id: Option<Uuid>,
     /// env identifier.
     pub env_id: Option<Uuid>,
-    /// Keyset cursor (SYS-2, sys DESIGN §10): return rows strictly older
+    /// Keyset cursor (sys DESIGN §10): return rows strictly older
     /// than this timestamp. Takes precedence over `offset` - stable under
     /// inserts between pages (the `(env_id, timestamp DESC)` index serves it).
     pub after_ts: Option<chrono::DateTime<chrono::Utc>>,
@@ -5834,7 +5834,7 @@ pub async fn list_audit(
         Some(a.env_id())
     };
 
-    // Keyset mode (SYS-2, sys DESIGN §10): (after_ts, after_id) takes
+    // Keyset mode (sys DESIGN §10): (after_ts, after_id) takes
     // precedence over offset - stable pagination on (timestamp, id).
     let (keyset, after_ts, after_id) = (
         q.after_ts.is_some() || q.after_id.is_some(),

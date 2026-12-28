@@ -89,7 +89,7 @@ const M2M_GRANTS: &[sentin8::registration::M2mGrant] = &[
         workload: "sys-policy",
         scopes: &["sentin8:bus:consume", "sentin8:stat:measure"],
     },
-    // SYS-3: the post pusher drains sys's local `post_outbox` to Post's
+    // the post pusher drains sys's local `post_outbox` to Post's
     // send API with this M2M client (DBX - no direct post.inbox writes).
     sentin8::registration::M2mGrant {
         workload: "sys-post",

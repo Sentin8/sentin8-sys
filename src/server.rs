@@ -81,7 +81,7 @@ pub async fn build_state(
         },
     };
 
-    // DBX (SYS-3, sys DESIGN §10): the sys-post pusher drains the local
+    // DBX (sys DESIGN §10): the sys-post pusher drains the local
     // `post_outbox` (invitation sent/accepted mails) to Post's send API -
     // no direct post.inbox writes. The `sys-post` M2M identity + token
     // source are resolved lazily on the first pass (a boot-time DCR
