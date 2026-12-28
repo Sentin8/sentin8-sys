@@ -269,15 +269,13 @@ CREATE POLICY sys_organizations_delete ON sys.organizations FOR DELETE
 
 ALTER TABLE sys.environments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sys.environments FORCE ROW LEVEL SECURITY;
--- SELECT: the caller may read its OWN env row (id = app.env_id - needed for
--- predicate required sentin8_bypass_rls(), which the Delegation Gateway model
--- retired (always returns false) - the lookup was dead for every
--- NOBYPASSRLS service role, caught by the revived auth conformance tests.
+-- SELECT: the caller may read its OWN env row (id = app.env_id) and every
+-- row of its org (org_id = sentin8_current_org_id()), so the lookup works
+-- under the NOBYPASSRLS service role.
 DROP POLICY IF EXISTS sys_environments_select ON sys.environments;
 CREATE POLICY sys_environments_select ON sys.environments FOR SELECT
     USING (sentin8_context_initialized()
            AND (id = sentin8_current_env_id()
-                OR sentin8_bypass_rls()
                 OR org_id = sentin8_current_org_id()
                 OR sentin8_current_env_id() = '00000000-0000-0000-0000-000000000002'::uuid));
     -- The SYSTEM-env clause is the platform plane (mirrors the
@@ -352,8 +350,7 @@ ALTER TABLE sys.app_instances FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS sys_instances_select ON sys.app_instances;
 CREATE POLICY sys_instances_select ON sys.app_instances FOR SELECT
     USING (sentin8_context_initialized()
-           AND (sentin8_bypass_rls()
-                OR env_id = sentin8_current_env_id()
+           AND (env_id = sentin8_current_env_id()
                 OR org_id = sentin8_current_org_id()
                 OR sentin8_current_env_id() = '00000000-0000-0000-0000-000000000002'::uuid));
 DROP POLICY IF EXISTS sys_instances_insert ON sys.app_instances;
@@ -748,7 +745,7 @@ RETURNS TABLE (
     version         INT,
     enabled         BOOLEAN
 )
-LANGUAGE sql SECURITY DEFINER SET search_path = sys, public AS $func$
+LANGUAGE sql SECURITY DEFINER SET search_path = sys, public, pg_temp AS $func$
     SELECT id, env_id, service, policy_set_name, description,
            policies, schema, origin, mode, version, enabled
       FROM sys.policy_sets
@@ -974,7 +971,7 @@ CREATE POLICY post_outbox_dml ON sys.post_outbox
 -- each row's read/update under it.
 CREATE OR REPLACE FUNCTION sys.sys_post_outbox_unpushed_envs()
     RETURNS TABLE (env_id UUID)
-LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = sys, public, pg_temp AS $fn$
 BEGIN
     RETURN QUERY SELECT DISTINCT o.env_id FROM post_outbox o WHERE o.pushed = false;
 END;
