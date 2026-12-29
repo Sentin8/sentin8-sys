@@ -6288,6 +6288,8 @@ const SERVICE_ADMIN_ROLES: &[(&str, &[&str])] = &[
 /// the auth provisioning API.
 pub(crate) const OPERATOR_ONLY_ROLES: &[&str] = &[
     "sentin8:sys:admin",
+    "sentin8:org:sys:admin",
+    "sentin8:sys:policy:admin",
     "sentin8:captain:admin",
     "sentin8:proxy:admin",
     "sentin8:web:admin",
