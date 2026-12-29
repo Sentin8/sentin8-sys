@@ -1285,64 +1285,29 @@ pub async fn delete_org(
     // Delete env-scoped audit/outbox/branding for this org's envs.
 
     sqlx::query("DELETE FROM sys_audit_events WHERE env_id IN (SELECT id FROM environments WHERE org_id = $1)").bind(id).execute(&mut *tx).await.map_err(err_db)?;
-    // Delete env-scoped auth roles/groups BEFORE deleting the envs (the
-    // env_id subquery needs the env rows to still exist).
-    sqlx::query("DELETE FROM user_roles WHERE role_id IN (SELECT id FROM roles WHERE env_id IN (SELECT id FROM environments WHERE org_id = $1))").bind(id).execute(&mut *tx).await.map_err(err_db)?;
-    sqlx::query("DELETE FROM role_nesting WHERE parent_role_id IN (SELECT id FROM roles WHERE env_id IN (SELECT id FROM environments WHERE org_id = $1)) OR child_role_id IN (SELECT id FROM roles WHERE env_id IN (SELECT id FROM environments WHERE org_id = $1))").bind(id).execute(&mut *tx).await.map_err(err_db)?;
-    sqlx::query(
-        "DELETE FROM roles WHERE env_id IN (SELECT id FROM environments WHERE org_id = $1)",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await
-    .map_err(err_db)?;
-    sqlx::query("DELETE FROM group_members WHERE group_id IN (SELECT id FROM groups WHERE env_id IN (SELECT id FROM environments WHERE org_id = $1))").bind(id).execute(&mut *tx).await.map_err(err_db)?;
-    sqlx::query("DELETE FROM group_roles WHERE group_id IN (SELECT id FROM groups WHERE env_id IN (SELECT id FROM environments WHERE org_id = $1))").bind(id).execute(&mut *tx).await.map_err(err_db)?;
-    sqlx::query(
-        "DELETE FROM groups WHERE env_id IN (SELECT id FROM environments WHERE org_id = $1)",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await
-    .map_err(err_db)?;
-    // Delete the org's groups at SYSTEM_ENV_ID ( - names embed the
-    // tenant UUID, so no user-influenced LIKE pattern is needed):
-    // - org-realm groups: `sentin8:org:{org_id}:%` (prefix on the org's
-    // own UUID - owners/admins/viewers)
-    // - env-realm org-scoped groups: `sentin8:env:{env_id}:%` for every env
-    // of this org (previously pattern-matched with the ORG slug, which
-    // orphaned rows for envs whose slug differed - defect 3).
-    let org_pattern = format!("sentin8:org:{id}:%");
-    sqlx::query("DELETE FROM group_members WHERE group_id IN (SELECT id FROM groups WHERE env_id = $1 AND name LIKE $2)")
-        .bind(sentin8::config::SYSTEM_ENV_ID).bind(&org_pattern).execute(&mut *tx).await.map_err(err_db)?;
-    sqlx::query("DELETE FROM group_roles WHERE group_id IN (SELECT id FROM groups WHERE env_id = $1 AND name LIKE $2)")
-        .bind(sentin8::config::SYSTEM_ENV_ID).bind(&org_pattern).execute(&mut *tx).await.map_err(err_db)?;
-    sqlx::query("DELETE FROM groups WHERE env_id = $1 AND name LIKE $2")
-        .bind(sentin8::config::SYSTEM_ENV_ID)
-        .bind(&org_pattern)
-        .execute(&mut *tx)
+    // Remove the org's access model through auth's owner API (hardening
+    // §3.22.8): sys holds NO grants on auth's tables, so the previous
+    // direct DELETEs (roles/groups/group_members/group_roles/role_nesting,
+    // plus the per-org groups at SYSTEM_ENV_ID) all failed; the owner
+    // removes the org's env access models and its per-org groups. Called
+    // BEFORE the env rows are deleted below (the owner resolves the org's
+    // envs from sys.environments).
+    crate::auth_provision::AuthProvisioner::connect()
         .await
-        .map_err(err_db)?;
-    // Env-realm org-scoped groups (`sentin8:env:{env_id}:admins/viewers` at
-    // SYSTEM_ENV_ID) - one exact-pattern sweep per env id.
-    let env_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM environments WHERE org_id = $1")
-        .bind(id)
-        .fetch_all(&mut *tx)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("auth provisioner connect: {e}"),
+            )
+        })?
+        .teardown_org(id)
         .await
-        .map_err(err_db)?;
-    for env_id in &env_ids {
-        let env_pattern = format!("sentin8:env:{env_id}:%");
-        sqlx::query("DELETE FROM group_members WHERE group_id IN (SELECT id FROM groups WHERE env_id = $1 AND name LIKE $2)")
-            .bind(sentin8::config::SYSTEM_ENV_ID).bind(&env_pattern).execute(&mut *tx).await.map_err(err_db)?;
-        sqlx::query("DELETE FROM group_roles WHERE group_id IN (SELECT id FROM groups WHERE env_id = $1 AND name LIKE $2)")
-            .bind(sentin8::config::SYSTEM_ENV_ID).bind(&env_pattern).execute(&mut *tx).await.map_err(err_db)?;
-        sqlx::query("DELETE FROM groups WHERE env_id = $1 AND name LIKE $2")
-            .bind(sentin8::config::SYSTEM_ENV_ID)
-            .bind(&env_pattern)
-            .execute(&mut *tx)
-            .await
-            .map_err(err_db)?;
-    }
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("auth access-model teardown: {e}"),
+            )
+        })?;
     sqlx::query("DELETE FROM environments WHERE org_id = $1")
         .bind(id)
         .execute(&mut *tx)
@@ -2028,42 +1993,27 @@ pub async fn delete_env(
         .execute(&mut *tx)
         .await
         .map_err(err_db)?;
-    // Delete env-scoped auth roles/groups BEFORE deleting the env (the
-    // env_id subquery needs the env row to still exist).
-    sqlx::query("DELETE FROM user_roles WHERE role_id IN (SELECT id FROM roles WHERE env_id = $1)")
-        .bind(env_id)
-        .execute(&mut *tx)
+    // Remove the env's access model through auth's owner API (hardening
+    // §3.22.8): sys holds NO grants on auth's tables, so the previous direct
+    // DELETEs (roles/groups/group_members/group_roles/role_nesting) all
+    // failed; the owner removes the env's RBAC rows under the env's own
+    // context. Called BEFORE the env row is deleted below.
+    crate::auth_provision::AuthProvisioner::connect()
         .await
-        .map_err(err_db)?;
-    sqlx::query("DELETE FROM role_nesting WHERE parent_role_id IN (SELECT id FROM roles WHERE env_id = $1) OR child_role_id IN (SELECT id FROM roles WHERE env_id = $1)")
-        .bind(env_id)
-        .execute(&mut *tx)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("auth provisioner connect: {e}"),
+            )
+        })?
+        .teardown_env(env_id)
         .await
-        .map_err(err_db)?;
-    sqlx::query("DELETE FROM roles WHERE env_id = $1")
-        .bind(env_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(err_db)?;
-    sqlx::query(
-        "DELETE FROM group_members WHERE group_id IN (SELECT id FROM groups WHERE env_id = $1)",
-    )
-    .bind(env_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(err_db)?;
-    sqlx::query(
-        "DELETE FROM group_roles WHERE group_id IN (SELECT id FROM groups WHERE env_id = $1)",
-    )
-    .bind(env_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(err_db)?;
-    sqlx::query("DELETE FROM groups WHERE env_id = $1")
-        .bind(env_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(err_db)?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("auth access-model teardown: {e}"),
+            )
+        })?;
     let res = sqlx::query("DELETE FROM environments WHERE id = $1")
         .bind(env_id)
         .execute(&mut *tx)
@@ -3493,43 +3443,45 @@ pub async fn list_memberships(
     .await?;
     authorize_org(&a, org_id, &state.pool).await?;
 
-    // Resolve members from RBAC: users with direct roles or group memberships
-    // in this org.
-    let sys_env_id = sentin8::config::SYSTEM_ENV_ID;
-    let rows = sqlx::query(
-        r#"SELECT DISTINCT u.id AS user_id, u.email, u.first_name, u.last_name
-           FROM users u
-           WHERE EXISTS (
-               SELECT 1 FROM user_roles ur
-               JOIN roles r ON r.id = ur.role_id
-               WHERE ur.user_id = u.id AND r.env_id IN (SELECT id FROM environments WHERE org_id = $1)
-               UNION
-               SELECT 1 FROM group_members gm
-               JOIN groups g ON g.id = gm.group_id
-               WHERE gm.user_id = u.id AND g.env_id IN (SELECT id FROM environments WHERE org_id = $1)
-               UNION
-               -- Per-org groups at SYSTEM_ENV_ID ( - names embed the org UUID)
-               SELECT 1 FROM group_members gm
-               JOIN groups g ON g.id = gm.group_id
-               WHERE gm.user_id = u.id AND g.env_id = $2
-                 AND g.name LIKE 'sentin8:org:' || $1::text || ':%'
-           )
-           ORDER BY u.email"#,
-    )
-    .bind(org_id)
-    .bind(sys_env_id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(err_db)?;
+    // Resolve members through auth's owner API (hardening §3.22.8): sys
+    // holds NO grants on auth's tables and its role's search_path excludes
+    // the `auth` schema, so a direct join 500'd with `relation "users" does
+    // not exist`. The owner resolves the org's members from RBAC and returns
+    // them here - a user with a direct role or group membership in any of
+    // the org's envs, or a per-org group at SYSTEM_ENV_ID (names embed the
+    // org UUID).
+    let members = crate::auth_provision::AuthProvisioner::connect()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("auth provisioner connect: {e}"),
+            )
+        })?
+        .org_memberships(org_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("auth membership lookup: {e}"),
+            )
+        })?;
 
     Ok(Json(
-        rows.into_iter()
-            .map(|r| MembershipResponse {
-                id: r.get("user_id"),
-                user_id: r.get("user_id"),
-                org_id,
-                role: "member".into(), // role details are in RBAC, not a flat table
-                created_at: chrono::Utc::now(), // approximate - RBAC doesn't track join time here
+        members
+            .into_iter()
+            .filter_map(|m| {
+                let user_id = m
+                    .get("user_id")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| Uuid::parse_str(s).ok())?;
+                Some(MembershipResponse {
+                    id: user_id,
+                    user_id,
+                    org_id,
+                    role: "member".into(), // role details are in RBAC, not a flat table
+                    created_at: chrono::Utc::now(), // approximate - RBAC doesn't track join time here
+                })
             })
             .collect(),
     ))
@@ -3575,50 +3527,30 @@ pub async fn remove_membership(
             "user_id query param required".into(),
         ))?;
 
+    // Remove the membership through auth's owner API (hardening §3.22.8):
+    // sys holds NO grants on auth's tables, so the previous direct DELETEs
+    // failed AND their errors were discarded (`let _ =`). The owner removes
+    // the user's role assignments and group memberships across the org's
+    // envs plus the per-org groups at SYSTEM_ENV_ID; a failure surfaces.
+    crate::auth_provision::AuthProvisioner::connect()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("auth provisioner connect: {e}"),
+            )
+        })?
+        .remove_membership(org_id, user_id)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("auth membership removal: {e}"),
+            )
+        })?;
+
     let mut tx = state.pool.begin().await.map_err(err_db)?;
     set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
-    // Remove all role assignments for this user in envs that belong to the target org.
-    let _ = sqlx::query(
-        r#"DELETE FROM user_roles
-           WHERE user_id = $1
-             AND role_id IN (SELECT id FROM roles WHERE env_id IN (SELECT id FROM environments WHERE org_id = $2))"#,
-    )
-    .bind(user_id)
-    .bind(org_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(err_db)?;
-
-    // Remove all group memberships for this user in envs that belong to the target org.
-    let _ = sqlx::query(
-        r#"DELETE FROM group_members
-           WHERE user_id = $1
-             AND group_id IN (SELECT id FROM groups WHERE env_id IN (SELECT id FROM environments WHERE org_id = $2))"#,
-    )
-    .bind(user_id)
-    .bind(org_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(err_db)?;
-
-    // Also remove per-org group memberships at SYSTEM_ENV_ID ( - names
-    // embed the org UUID, prefix matches this org's own id only).
-    let _ = sqlx::query(
-        r#"DELETE FROM group_members
-           WHERE user_id = $1
-             AND group_id IN (
-               SELECT id FROM groups
-               WHERE env_id = $3
-                 AND name LIKE 'sentin8:org:' || $2::text || ':%'
-             )"#,
-    )
-    .bind(user_id)
-    .bind(org_id)
-    .bind(sentin8::config::SYSTEM_ENV_ID)
-    .execute(&mut *tx)
-    .await
-    .map_err(err_db)?;
-
     audit_tx(
         &mut tx,
         &a,

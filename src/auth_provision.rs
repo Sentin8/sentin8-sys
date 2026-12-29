@@ -226,6 +226,70 @@ impl AuthProvisioner {
         .await?;
         Ok(())
     }
+
+    /// The org's members (owner-API read - sys holds NO grants on auth's
+    /// tables; the membership resolution rides
+    /// `GET /v1/admin/provision/org_memberships`, hardening §3.22.8).
+    pub async fn org_memberships(
+        &self,
+        org_id: uuid::Uuid,
+    ) -> anyhow::Result<Vec<serde_json::Value>> {
+        let v = self
+            .get_query(
+                &format!("/v1/admin/provision/org_memberships?org_id={org_id}"),
+            )
+            .await?;
+        Ok(v.as_array().cloned().unwrap_or_default())
+    }
+
+    /// Remove one user's membership in the org across the org's envs
+    /// (owner-API write - `POST /v1/admin/provision/membership_remove`).
+    pub async fn remove_membership(
+        &self,
+        org_id: uuid::Uuid,
+        user_id: uuid::Uuid,
+    ) -> anyhow::Result<()> {
+        self.post(
+            "/v1/admin/provision/membership_remove",
+            serde_json::json!({ "org_id": org_id, "user_id": user_id }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Remove the access model of an env or an org (owner-API write -
+    /// `POST /v1/admin/provision/teardown`).
+    pub async fn teardown_env(&self, env_id: uuid::Uuid) -> anyhow::Result<()> {
+        self.post(
+            "/v1/admin/provision/teardown",
+            serde_json::json!({ "scope": "env", "env_id": env_id }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Remove the access model of an org (all its envs + its per-org groups).
+    pub async fn teardown_org(&self, org_id: uuid::Uuid) -> anyhow::Result<()> {
+        self.post(
+            "/v1/admin/provision/teardown",
+            serde_json::json!({ "scope": "org", "org_id": org_id }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// GET without a target-env query param (the org membership read takes
+    /// `org_id` and sets its own platform-level context).
+    async fn get_query(&self, path: &str) -> anyhow::Result<serde_json::Value> {
+        let url = format!("{}{}", self.auth_url, path);
+        let resp = self.http.get(&url).send().await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            anyhow::bail!("auth read {path}: {status} {text}");
+        }
+        Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
+    }
 }
 
 /// UUID wrapper (avoids the sqlx::Error import in the signature).
