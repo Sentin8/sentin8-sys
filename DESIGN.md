@@ -653,6 +653,21 @@ graph LR
    members to every org.
 10. No `unsafe` code; outbound calls ride the platform CA + DCR
     cert-bound identities (static tokens are dev-bootstrap only).
+11. **Tenant provisioning never offers an operator-only role**
+    (hardening §3.23.1): `platform_admin_roles` and `tenant_vertical_roles`
+    filter the role catalog against `OPERATOR_ONLY_ROLES` /
+    `OPERATOR_ONLY_SCOPES` (sys, captain, proxy, web, cli, delegate and the
+    platform policy-admin scopes) before nesting it under
+    `sentin8:org:owner`, `sentin8:org:admin` or `sentin8:env:admin`.
+12. **Every org-owned mutation/deletion performs the org check**
+    (hardening §3.23.3): `delete_org` calls `authorize_org` like its
+    siblings, and `revoke_invitation` resolves the invitation's org under
+    the SYSTEM context and calls `authorize_org` - the scope alone is a
+    tenant-wide grant every org owner holds.
+13. **Cross-tenant metadata lookups are M2M-only** (hardening §3.23.5):
+    `auth-domain`, `app-custom-domain`, `app-instance/scopes`,
+    `app-instance/auth-mode` and `resolve/hostname` refuse a user token
+    unless it is a platform admin, matching `get_tenant_snapshot`.
 
 ## 9. Testing Strategy
 

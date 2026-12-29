@@ -1247,6 +1247,12 @@ pub async fn delete_org(
         sentin8::shield::EvalTarget::new("sentin8:sys:org:admin"),
     )
     .await?;
+    // Object-level authorization (hardening §3.23.3): the scope alone is a
+    // tenant-wide grant (every org owner holds `sentin8:sys:org:admin`), so
+    // the org-membership check is what binds the delete to the caller's own
+    // org. Every sibling lifecycle handler (`archive_org`, `update_org`,
+    // `create_env`, `delete_env`) calls `authorize_org`; this one did not.
+    authorize_org(&a, id, &state.pool).await?;
 
     let mut tx = state.pool.begin().await.map_err(err_db)?;
     set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
@@ -3663,6 +3669,24 @@ pub async fn revoke_invitation(
         sentin8::shield::EvalTarget::new("sentin8:sys:memberships:admin"),
     )
     .await?;
+    // Object-level authorization (hardening §3.23.3): the invitation's org
+    // must be the caller's org. Every org owner holds
+    // `sentin8:sys:memberships:admin`, so without this check any org owner
+    // could revoke another org's invitation. The invitation id alone names
+    // no org, so resolve it under the SYSTEM context first.
+    {
+        let mut lookup = state.pool.begin().await.map_err(err_db)?;
+        set_rls_context(&mut lookup, sentin8::config::SYSTEM_ENV_ID).await;
+        let org_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT org_id FROM invitations WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *lookup)
+                .await
+                .map_err(err_db)?;
+        let _ = lookup.commit().await;
+        let org_id = org_id.ok_or_else(not_found)?;
+        authorize_org(&a, org_id, &state.pool).await?;
+    }
 
     let mut tx = state.pool.begin().await.map_err(err_db)?;
     set_rls_context(&mut tx, sentin8::config::SYSTEM_ENV_ID).await;
@@ -4667,6 +4691,7 @@ pub async fn get_env_auth_domain(
         sentin8::shield::EvalTarget::new("sentin8:sys:instances:read"),
     )
     .await?;
+    require_m2m_cross_tenant(&_a)?;
     // Resolve org_id from env_id to validate the env exists (env_id is
     // globally unique and sufficient - the query below uses only env_id).
     let _org_id = resolve_org_id(&state.pool, env_id).await?;
@@ -4757,6 +4782,7 @@ pub async fn get_instance_scopes(
         sentin8::shield::EvalTarget::new("sentin8:sys:instances:read"),
     )
     .await?;
+    require_m2m_cross_tenant(&_a)?;
     let host = q.hostname.trim().to_lowercase();
     if host.is_empty() {
         return Err((
@@ -5082,6 +5108,7 @@ pub async fn resolve_hostname(
         sentin8::shield::EvalTarget::new("sentin8:sys:instances:read"),
     )
     .await?;
+    require_m2m_cross_tenant(&a)?;
     let host = q
         .get("hostname")
         .map(|h| h.trim().to_lowercase())
@@ -5338,6 +5365,7 @@ pub async fn get_instance_auth_mode(
         sentin8::shield::EvalTarget::new("sentin8:sys:instances:read"),
     )
     .await?;
+    require_m2m_cross_tenant(&_a)?;
     let host = q.hostname.trim().to_lowercase();
     let app_id = q.app_id.as_deref().unwrap_or("").trim();
     if host.is_empty() && app_id.is_empty() {
@@ -5495,6 +5523,7 @@ pub async fn get_app_custom_domain(
         sentin8::shield::EvalTarget::new("sentin8:sys:instances:read"),
     )
     .await?;
+    require_m2m_cross_tenant(&_a)?;
     // Resolve org_id from env_id for the query.
     let org_id = resolve_org_id(&state.pool, env_id).await?;
     // Same-connection/transaction rule (sys design , rule 2):
@@ -6054,6 +6083,27 @@ async fn member_org_ids_via_auth(user_id: Uuid) -> Result<Vec<Uuid>, (StatusCode
 ///
 /// For direct user tokens, uses the RBAC group/role model
 /// (`sentin8_auth_user_roles` + `sentin8_auth_group_members`).
+/// Refuse a USER token on a cross-tenant metadata lookup (hardening
+/// §3.23.5).
+///
+/// `auth-domain`, `app-custom-domain`, `app-instance/scopes`,
+/// `app-instance/auth-mode` and `resolve/hostname` answer across every
+/// tenant's rows by a caller-supplied env id or hostname. Their only scope
+/// (`sentin8:sys:instances:read`) is granted to every env admin by
+/// provisioning, so a tenant admin holding a user token could look up any
+/// other env's metadata. They are M2M-only surfaces - the BFF delegator, the
+/// TLS resolver workload and an operator's platform-admin token - exactly as
+/// `get_tenant_snapshot` is.
+fn require_m2m_cross_tenant(a: &AuthContext) -> Result<(), (StatusCode, String)> {
+    if a.claims.token_tp != "m2m" && !a.is_platform_admin() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "cross-tenant lookup is an M2M-only surface".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 async fn authorize_org(
     a: &AuthContext,
     org_id: Uuid,
@@ -6225,18 +6275,90 @@ const SERVICE_ADMIN_ROLES: &[(&str, &[&str])] = &[
 // provision API's role upsert reads sys.vertical_admin_scopes through the
 // auth-provisioning handler); sys no longer reads that table here.
 
+/// Operator-only roles and scopes that MUST NEVER be nested under a tenant
+/// role (hardening §3.23.1). They are the platform operator's authority:
+/// the platform-admin marker, the SYSTEM env policy-admin surface, and the
+/// fleet tooling service admins. A tenant org or env role receives its own
+/// service admin roles through [`platform_admin_roles`], which filters
+/// against this list; auth also enforces the boundary on every role write
+/// (§3.23.2).
+///
+/// Mirrors `sentin8-auth` `role_boundary`; kept here because sys builds the
+/// tenant realm's role catalog and must not offer an operator-only role to
+/// the auth provisioning API.
+pub(crate) const OPERATOR_ONLY_ROLES: &[&str] = &[
+    "sentin8:sys:admin",
+    "sentin8:captain:admin",
+    "sentin8:proxy:admin",
+    "sentin8:web:admin",
+    "sentin8:cli:admin",
+    "sentin8:delegate",
+];
+
+/// Operator-only SCOPES - a tenant service-admin role that would carry one of
+/// these is not offered to a tenant realm (the fleet `sys`, `captain`,
+/// `proxy`, `web`, `cli` admin roles and the `delegate` scope are operator
+/// authority). Matches `sentin8-auth` `role_boundary::OPERATOR_ONLY_SCOPES`.
+pub(crate) const OPERATOR_ONLY_SCOPES: &[&str] = &[
+    "sentin8:sys:admin",
+    "sentin8:sys:policy:read",
+    "sentin8:sys:policy:write",
+    "sentin8:captain:admin",
+    "sentin8:proxy:admin",
+    "sentin8:web:admin",
+    "sentin8:cli:admin",
+    "sentin8:delegate:read",
+    "sentin8:auth:users:read",
+    "sentin8:auth:users:write",
+];
+
+/// True when a role or any of its scopes is operator-only.
+pub(crate) fn is_operator_only_role(name: &str, perms: &[String]) -> bool {
+    OPERATOR_ONLY_ROLES.contains(&name)
+        || perms
+            .iter()
+            .any(|s| OPERATOR_ONLY_SCOPES.contains(&s.as_str()))
+}
+
 /// Static platform per-service admin roles - SENT to auth (auth owns the
 /// rows; sys only describes what to provision for the new realm). Kept in
 /// sync with auth design role hierarchy.
+///
+/// The operator-only roles are excluded here: they are the platform
+/// operator's authority and are seeded into the SYSTEM env realm by auth's
+/// init, never nested under a tenant role (§3.23.1).
 pub(crate) fn platform_admin_roles() -> Vec<(String, Vec<String>)> {
-    SERVICE_ADMIN_ROLES
+    let mut roles: Vec<(String, Vec<String>)> = SERVICE_ADMIN_ROLES
         .iter()
         .map(|(name, perms)| {
             (
                 (*name).to_string(),
-                perms.iter().map(|s| (*s).to_string()).collect(),
+                perms.iter().map(|s| (*s).to_string()).collect::<Vec<String>>(),
             )
         })
+        .collect();
+    roles.retain(|(name, perms)| !is_operator_only_role(name, perms));
+    roles
+}
+
+/// Filter a `sys.vertical_admin_scopes` role catalog to the roles a tenant
+/// realm may carry: drop operator-only roles and trim any operator-only
+/// scope from a mixed role (a role that carries one is not offered at all -
+/// a partial role would silently widen what it grants).
+pub(crate) fn tenant_vertical_roles(
+    rows: &[(String, String)],
+) -> Vec<(String, Vec<String>)> {
+    let mut roles: Vec<(String, Vec<String>)> = Vec::new();
+    for (role, scope) in rows {
+        if let Some(entry) = roles.iter_mut().find(|(n, _)| n == role) {
+            entry.1.push(scope.clone());
+        } else {
+            roles.push((role.clone(), vec![scope.clone()]));
+        }
+    }
+    roles
+        .into_iter()
+        .filter(|(name, perms)| !is_operator_only_role(name, perms))
         .collect()
 }
 
@@ -6326,15 +6448,11 @@ pub async fn provision_org_access_tx(
     )
     .fetch_all(&mut *tx)
     .await?;
-    let mut vertical_roles: Vec<(String, Vec<String>)> = Vec::new();
-    for (role, scope) in vertical_rows {
-        if let Some(entry) = vertical_roles.iter_mut().find(|(n, _)| n == &role) {
-            entry.1.push(scope);
-        } else {
-            vertical_roles.push((role, vec![scope]));
-        }
-    }
-    for (name, perms) in vertical_roles {
+    // Operator-only roles and scopes stay out of the tenant realm
+    // (hardening §3.23.1): the registry also carries the fleet service
+    // admins (sys/captain/proxy/web/cli/delegate), which are the platform
+    // operator's authority and are never nested under an org role.
+    for (name, perms) in tenant_vertical_roles(&vertical_rows) {
         provisioner
             .role(sys_env_id, &name, &perms)
             .await
@@ -6580,15 +6698,9 @@ pub async fn provision_env_realm_tx(
     )
     .fetch_all(&mut *tx)
     .await?;
-    let mut vertical_roles: Vec<(String, Vec<String>)> = Vec::new();
-    for (role, scope) in vertical_rows {
-        if let Some(entry) = vertical_roles.iter_mut().find(|(n, _)| n == &role) {
-            entry.1.push(scope);
-        } else {
-            vertical_roles.push((role, vec![scope]));
-        }
-    }
-    for (name, perms) in vertical_roles {
+    // Operator-only roles and scopes stay out of the env realm
+    // (hardening §3.23.1).
+    for (name, perms) in tenant_vertical_roles(&vertical_rows) {
         provisioner
             .role(env_id, &name, &perms)
             .await
