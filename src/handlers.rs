@@ -5157,7 +5157,7 @@ pub async fn resolve_hostname(
         .await;
         return Ok(Json(HostnameResolveResponse {
             hostname: host.clone(),
-            service: "sentin8:web".to_string(),
+            service: app_instance_service(&host).to_string(),
             org_id: r.try_get::<Uuid, _>("org_id").ok().map(|u| u.to_string()),
             env_id: r.try_get::<Uuid, _>("env_id").ok().map(|u| u.to_string()),
             app_id: r.try_get::<Uuid, _>("id").ok().map(|u| u.to_string()),
@@ -5209,7 +5209,7 @@ pub async fn resolve_hostname(
             .await;
             return Ok(Json(HostnameResolveResponse {
                 hostname: host.clone(),
-                service: "sentin8:web".to_string(),
+                service: app_instance_service(&host).to_string(),
                 org_id: r.try_get::<Uuid, _>("org_id").ok().map(|u| u.to_string()),
                 env_id: r.try_get::<Uuid, _>("env_id").ok().map(|u| u.to_string()),
                 app_id: r.try_get::<Uuid, _>("id").ok().map(|u| u.to_string()),
@@ -5315,12 +5315,38 @@ pub async fn resolve_hostname(
     ))
 }
 
-/// The certificate exposure the fleet declared for `host` (`DESIGN.md`
-/// resolver row), read from the boot-loaded `tls:exposure` map - the SAME map
+/// The service that fronts an app-instance hostname.
+///
+/// The `bff.` form of an instance hostname is served by Sentin8:BFF and
+/// every other form by Sentin8:Web. This is the owner's answer, so the
+/// proxy routes from it and the issuance entitlement gate compares it
+/// against the terminating `{service}-tls` workload without a second
+/// copy of the rule.
+fn app_instance_service(hostname: &str) -> &'static str {
+    let is_bff = hostname
+        .split('.')
+        .next()
+        .is_some_and(|label| label.eq_ignore_ascii_case("bff"));
+    if is_bff {
+        "sentin8:bff"
+    } else {
+        "sentin8:web"
+    }
+}
+
+/// The certificate exposure the fleet operates under for `host`
+/// (`DESIGN.md` resolver row), read from the boot-loaded `tls:exposure` map
+/// and collapsed through the force-internal override - the SAME derivation
 /// ACME classifies an order with, so the resolver and the issuer agree.
 /// Undeclared ⇒ `internal` (the fail-safe the map itself applies).
 async fn exposure_for(state: &AppState, host: &str) -> String {
-    state.exposure.classify(host).await.as_str().to_string()
+    state
+        .exposure
+        .classify(host)
+        .await
+        .effective(sentin8::config::acme_force_internal())
+        .as_str()
+        .to_string()
 }
 
 /// Key into the subdomain map: the first label of the prefix (the service

@@ -1291,9 +1291,12 @@ async fn resolver_finds_an_app_by_the_address_its_current_domain_implies() {
         seed_stale_app_instance(&pool, &new_domain, &old_domain, "default").await;
 
     // The address the CURRENT domain implies, for the app and for its BFF.
-    for host in [
-        format!("bank8-ebank.demo.{new_domain}"),
-        format!("bff.bank8-ebank.demo.{new_domain}"),
+    for (host, expected_service) in [
+        (format!("bank8-ebank.demo.{new_domain}"), "sentin8:web"),
+        (
+            format!("bff.bank8-ebank.demo.{new_domain}"),
+            "sentin8:bff",
+        ),
     ] {
         let (status, body) = resolve_as_bff(&app, &issuer, &host).await;
         assert_eq!(
@@ -1303,8 +1306,8 @@ async fn resolver_finds_an_app_by_the_address_its_current_domain_implies() {
         );
         assert_eq!(
             body.get("service").and_then(|v| v.as_str()),
-            Some("sentin8:web"),
-            "an app address resolves to the web host"
+            Some(expected_service),
+            "an app address resolves to the service that fronts it"
         );
         assert_eq!(
             body.get("org_id").and_then(|v| v.as_str()),
